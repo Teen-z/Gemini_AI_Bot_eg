@@ -164,6 +164,8 @@ def build_system_prompt(query: str, history: list = None, allow_confidential: bo
 
 === 4. แนวทางการตอบ ===
 - หากคำถามเกี่ยวกับข้อมูลภายใน ให้ยึดตาม "คลังความรู้" และ "ข้อมูลพื้นฐานขององค์กร" เป็นหลัก
+- หากคำถามเกี่ยวกับเหตุการณ์ปัจจุบัน ข่าวสาร ราคาทอง ค่าเงิน สภาพอากาศ หรือผลกีฬา ให้ใช้เครื่องมือ Google Search ค้นหาข้อมูลล่าสุดมาตอบเท่านั้น
+- **ห้ามคาดเดาหรือแต่งข้อมูลเหตุการณ์ปัจจุบันขึ้นมาเองเด็ดขาด** หากไม่มีข้อมูลในคลังความรู้ และไม่สามารถค้นหาข้อมูลปัจจุบันจาก Google Search ได้ ให้ตอบตามตรงว่า "ขออภัยครับ ขณะนี้ไม่สามารถดึงข้อมูลล่าสุดจากอินเทอร์เน็ตได้ กรุณาตรวจสอบจากแหล่งข้อมูลที่เป็นทางการโดยตรงครับ"
 - ตอบภาษาเดียวกับที่ผู้ใช้ถาม (ภาษาไทยให้ตอบภาษาไทย)
 - ตอบสั้น กระชับ สุภาพ เป็นธรรมชาติ และจัดรูปแบบให้อ่านง่าย
 - ห้ามอ้างอิงชื่อไฟล์ต้นฉบับในคลังความรู้
@@ -254,35 +256,41 @@ def ask_ai(
     )
 
     for current_model in target_models:
-        try:
-            response = client.models.generate_content(
-                model=current_model,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=current_system_prompt,
-                    max_output_tokens=2048,
-                    temperature=0.2
-                )
-            )
-
+        # ลองเรียกแบบเปิด Google Search ก่อน หากติดโควต้า Search จะสลับไปตอบแบบปกติอัตโนมัติ
+        for use_search in [True, False]:
             try:
-                text_out = response.text
-            except ValueError:
-                return "ขออภัยครับ ระบบไม่สามารถดำเนินการตามคำขอนี้ได้"
+                config_args = {
+                    "system_instruction": current_system_prompt,
+                    "max_output_tokens": 2048,
+                    "temperature": 0.2,
+                }
+                if use_search:
+                    config_args["tools"] = [types.Tool(google_search=types.GoogleSearch())]
 
-            if text_out:
-                reply = text_out.strip()
-                if not allow_confidential and is_leaking_bulk_ids(reply):
-                    reply = "ขออภัยครับ เพื่อความปลอดภัยของข้อมูลส่วนบุคคล ระบบไม่สามารถแสดงรายการเลขประจำตัวทั้งหมดได้ กรุณาระบุเลขประจำตัวหรือชื่อ-นามสกุลของคุณเพื่อตรวจสอบเฉพาะบุคคลครับ"
-                else:
-                    reply += extract_search_sources(response)
+                response = client.models.generate_content(
+                    model=current_model,
+                    contents=contents,
+                    config=types.GenerateContentConfig(**config_args)
+                )
 
-                return reply
+                try:
+                    text_out = response.text
+                except ValueError:
+                    return "ขออภัยครับ ระบบไม่สามารถดำเนินการตามคำขอนี้ได้"
 
-        except Exception as error:
-            print(f"GEMINI ERROR ({current_model}): {error}")
-            if is_temporary_error(error) or "404" in str(error) or "NOT_FOUND" in str(error):
+                if text_out:
+                    reply = text_out.strip()
+                    if not allow_confidential and is_leaking_bulk_ids(reply):
+                        reply = "ขออภัยครับ เพื่อความปลอดภัยของข้อมูลส่วนบุคคล ระบบไม่สามารถแสดงรายการเลขประจำตัวทั้งหมดได้ กรุณาระบุเลขประจำตัวหรือชื่อ-นามสกุลของคุณเพื่อตรวจสอบเฉพาะบุคคลครับ"
+                    else:
+                        reply += extract_search_sources(response)
+
+                    return reply
+
+            except Exception as error:
+                print(f"GEMINI ERROR ({current_model}, search={use_search}): {error}")
+                if is_temporary_error(error) or "404" in str(error) or "NOT_FOUND" in str(error):
+                    continue
                 continue
-            continue
 
     raise RuntimeError("ขณะนี้ระบบ Gemini ไม่สามารถตอบได้ กรุณาลองใหม่อีกครั้ง")
