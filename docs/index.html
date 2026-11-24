@@ -3,8 +3,16 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-
     <title>AI Assistant</title>
+
+    <!-- ฟอนต์ภาษาไทยและฟอนต์โค้ดที่อ่านง่าย -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Noto+Sans+Thai:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+    <!-- ไลบรารีแปลง Markdown เป็นโครงสร้างสวยงามแบบ ChatGPT -->
+    <script src="https://cdn.jsdelivr.net/npm/marked/marked.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dompurify@3.0.9/dist/purify.min.js"></script>
 
     <link rel="stylesheet" href="./style.css">
 </head>
@@ -14,87 +22,70 @@
     <div class="app">
 
         <header class="header">
-
             <div class="brand">
                 <div class="logo">✦</div>
-
                 <div>
                     <h2>AI Assistant</h2>
                     <span>Powered by Gemini</span>
                 </div>
             </div>
 
-            <div class="status">
-                <span class="status-dot"></span>
-                พร้อมใช้งาน
+            <div class="header-actions">
+                <button type="button" id="newChatBtn" class="new-chat-btn" title="เริ่มบทสนทนาใหม่">
+                    + แชตใหม่
+                </button>
+                <div class="status">
+                    <span class="status-dot"></span>
+                    พร้อมใช้งาน
+                </div>
             </div>
-
         </header>
 
-
-        <main class="main">
+        <main class="main" id="mainContainer">
 
             <section class="welcome" id="welcome">
-
                 <div class="welcome-icon">✦</div>
-
                 <h1>มีอะไรให้ช่วยไหม?</h1>
-
                 <p>
-                    ถามคำถามได้เลย AI พร้อมช่วยคุณ
-                    ทั้งการเรียน การทำงาน และความรู้ทั่วไป
+                    ถามคำถามได้เลย AI พร้อมช่วยคุณ<br>
+                    ทั้งการเรียน การทำงาน การเขียนโค้ด และความรู้ทั่วไป
                 </p>
 
                 <div class="suggestions">
-
-                    <button class="suggestion"
-                        data-question="ช่วยอธิบาย Python ให้เข้าใจง่าย">
-                        อธิบายเกี่ยวกับ Python
+                    <button class="suggestion" data-question="ช่วยอธิบาย Python ให้เข้าใจง่าย">
+                        🐍 อธิบายเกี่ยวกับ Python
                     </button>
-
-                    <button class="suggestion"
-                        data-question="ช่วยเขียนโค้ด Arduino เบื้องต้น">
-                        เขียนโค้ด Arduino
+                    <button class="suggestion" data-question="ช่วยเขียนโค้ด Arduino ไฟกระพริบเบื้องต้น">
+                        ⚡ เขียนโค้ด Arduino
                     </button>
-
-                    <button class="suggestion"
-                        data-question="ช่วยสรุปความรู้เกี่ยวกับ AI">
-                        สรุปความรู้เกี่ยวกับ AI
+                    <button class="suggestion" data-question="ช่วยสรุปความรู้เกี่ยวกับ AI เป็นข้อๆ">
+                        🤖 สรุปความรู้เกี่ยวกับ AI
                     </button>
-
                 </div>
-
             </section>
-
 
             <section class="chat-area" id="chatArea"></section>
 
         </main>
 
-
         <footer class="footer">
-
             <form id="chatForm">
-
                 <textarea
                     id="messageInput"
-                    placeholder="พิมพ์คำถามของคุณ..."
+                    placeholder="พิมพ์คำถามของคุณ... (กด Enter เพื่อส่ง, Shift+Enter เพื่อขึ้นบรรทัดใหม่)"
                     rows="1"
                     maxlength="4000"
                     required
                 ></textarea>
 
-                <button type="submit" id="sendButton">
+                <button type="submit" id="sendButton" title="ส่งข้อความ">
                     ➤
                 </button>
-
             </form>
 
-            <p>
-                AI อาจให้ข้อมูลคลาดเคลื่อนได้
-                โปรดตรวจสอบข้อมูลสำคัญอีกครั้ง
+            <p class="disclaimer">
+                AI อาจให้ข้อมูลคลาดเคลื่อนได้ โปรดตรวจสอบข้อมูลสำคัญอีกครั้ง
             </p>
-
         </footer>
 
     </div>
