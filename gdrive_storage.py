@@ -19,7 +19,7 @@ _cache = {
     "sources": None,
     "last_fetch": 0
 }
-CACHE_TTL = 60
+CACHE_TTL = 600
 
 
 def get_drive_service():
