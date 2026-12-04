@@ -2,6 +2,8 @@ import io
 import os
 import json
 import time
+from google import genai
+from google.genai import types
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 from googleapiclient.http import MediaIoBaseUpload, MediaIoBaseDownload
@@ -36,6 +38,26 @@ def get_drive_service():
     return build('drive', 'v3', credentials=creds, cache_discovery=False)
 
 
+def _ocr_pdf_with_gemini(filename: str, content_bytes: bytes) -> str:
+    """ใช้ Gemini ช่วยอ่านข้อความจากไฟล์ PDF แบบสแกนภาพ (กรณี pypdf อ่านไม่ออก)"""
+    api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key or len(content_bytes) > 20 * 1024 * 1024:  # จำกัดขนาดไม่เกิน 20MB
+        return ""
+    try:
+        client = genai.Client(api_key=api_key)
+        response = client.models.generate_content(
+            model="gemini-3.1-flash-lite-preview",
+            contents=[
+                types.Part.from_bytes(data=content_bytes, mime_type="application/pdf"),
+                types.Part.from_text(text="ถอดข้อความและข้อมูลในตารางทั้งหมดจากเอกสาร PDF นี้เป็นข้อความล้วนภาษาเดิม โดยไม่ต้องสรุปหรือเพิ่มคำอธิบายใดๆ")
+            ]
+        )
+        return (response.text or "").strip()
+    except Exception as e:
+        print(f"GEMINI PDF OCR ERROR ({filename}):", e)
+        return ""
+
+
 def extract_text_bytes(filename: str, content_bytes: bytes) -> str:
     """แปลงไฟล์เอกสารต่างๆ เป็นข้อความ"""
     fname = filename.lower()
@@ -49,6 +71,10 @@ def extract_text_bytes(filename: str, content_bytes: bytes) -> str:
                 t = page.extract_text()
                 if t:
                     text += t + "\n"
+            # ถ้า pypdf อ่านข้อความไม่ได้เลย (เป็น PDF สแกนภาพ) ให้ส่งให้ Gemini ช่วยอ่านแทน
+            if not text.strip():
+                print(f"กำลังใช้ Gemini OCR อ่านไฟล์สแกน: {filename}...")
+                text = _ocr_pdf_with_gemini(filename, content_bytes)
         elif fname.endswith(".docx"):
             doc = docx.Document(io.BytesIO(content_bytes))
             for p in doc.paragraphs:
@@ -83,8 +109,27 @@ def _find_file_in_folder(service, filename: str):
     return files[0]['id'] if files else None
 
 
+def _get_all_folder_ids(service, root_folder_id: str) -> list[str]:
+    """ค้นหา ID ของโฟลเดอร์หลักและโฟลเดอร์ย่อยทั้งหมดแบบ Recursive"""
+    folder_ids = [root_folder_id]
+    queue = [root_folder_id]
+    while queue:
+        current_id = queue.pop(0)
+        q = f"'{current_id}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+        res = service.files().list(
+            q=q,
+            fields="files(id)",
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True
+        ).execute()
+        for folder in res.get("files", []):
+            folder_ids.append(folder["id"])
+            queue.append(folder["id"])
+    return folder_ids
+
+
 def get_all_sources(force_refresh: bool = False) -> list:
-    """ดึงข้อมูลทั้งหมดจาก sources.json บน Drive และไฟล์เอกสารที่คุณโยนใส่โฟลเดอร์ Drive โดยตรง"""
+    """ดึงข้อมูลทั้งหมดจาก sources.json บน Drive และไฟล์เอกสารทั้งในโฟลเดอร์หลักและโฟลเดอร์ย่อย"""
     if not FOLDER_ID:
         return []
 
@@ -109,11 +154,18 @@ def get_all_sources(force_refresh: bool = False) -> list:
             if raw_json:
                 sources = json.loads(raw_json)
 
-        # 2. อ่านไฟล์เอกสารอื่นๆ ที่คุณอัปโหลดลงโฟลเดอร์ Google Drive โดยตรง
+        # 2. อ่านไฟล์เอกสารอื่นๆ ทั้งในโฟลเดอร์หลักและโฟลเดอร์ย่อยทั้งหมด
         tracked_drive_ids = {s.get("drive_file_id") for s in sources if s.get("drive_file_id")}
-        query = f"'{FOLDER_ID}' in parents and trashed = false and name != 'sources.json' and name != 'chat_logs.jsonl'"
+        all_folders = _get_all_folder_ids(service, FOLDER_ID)
+        parents_query = " or ".join([f"'{fid}' in parents" for fid in all_folders])
+        query = (
+            f"({parents_query}) and mimeType != 'application/vnd.google-apps.folder' "
+            f"and trashed = false and name != 'sources.json' and name != 'chat_logs.jsonl'"
+        )
+
         results = service.files().list(
             q=query,
+            pageSize=200,
             fields="files(id, name, mimeType, createdTime)",
             supportsAllDrives=True,
             includeItemsFromAllDrives=True
