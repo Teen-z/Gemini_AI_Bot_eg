@@ -41,7 +41,7 @@ def get_drive_service():
 def _ocr_pdf_with_gemini(filename: str, content_bytes: bytes) -> str:
     """ใช้ Gemini ช่วยอ่านข้อความจากไฟล์ PDF แบบสแกนภาพ (กรณี pypdf อ่านไม่ออก)"""
     api_key = os.getenv("GEMINI_API_KEY")
-    if not api_key or len(content_bytes) > 20 * 1024 * 1024:  # จำกัดขนาดไม่เกิน 20MB
+    if not api_key or len(content_bytes) > 10 * 1024 * 1024:  # จำกัดขนาดไม่เกิน 10MB เพื่อป้องกัน Timeout
         return ""
     try:
         client = genai.Client(api_key=api_key)
@@ -171,11 +171,11 @@ def get_all_sources(force_refresh: bool = False) -> list:
             includeItemsFromAllDrives=True
         ).execute()
 
-        updated_from_drive = False
         for f in results.get("files", []):
             if f["id"] in tracked_drive_ids:
                 continue
 
+            print(f"กำลังดึงข้อมูลไฟล์ใหม่: {f['name']}...")
             if f["mimeType"] == "application/vnd.google-apps.document":
                 req = service.files().export_media(fileId=f["id"], mimeType="text/plain")
             elif f["mimeType"] == "application/vnd.google-apps.spreadsheet":
@@ -202,10 +202,9 @@ def get_all_sources(force_refresh: bool = False) -> list:
                     "confidential": False,
                     "created_at": f.get("createdTime", "")[:16].replace("T", " ")
                 })
-                updated_from_drive = True
-
-        if updated_from_drive and sources_file_id:
-            save_sources(sources)
+                # บันทึกลง sources.json ทันทีที่อ่านจบแต่ละไฟล์
+                if sources_file_id:
+                    save_sources(sources)
 
         _cache["sources"] = sources
         _cache["last_fetch"] = now
