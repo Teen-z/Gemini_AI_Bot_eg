@@ -260,6 +260,7 @@ def is_leaking_bulk_ids(response_text: str) -> bool:
     return len(re.findall(r'\b\d{6}\b', response_text)) > 2
 
 
+
 def ask_ai(
     message: str,
     history: list = None,
@@ -340,3 +341,6 @@ def ask_ai(
         if SYSTEM_STATE["active_requests"] == 0:
             SYSTEM_STATE["status"] = "idle"
             SYSTEM_STATE["current_task"] = "พร้อมรับคำสั่ง"
+
+
+

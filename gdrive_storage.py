@@ -4,6 +4,7 @@ import re
 import json
 import time
 import sqlite3
+import threading
 from collections import deque
 from datetime import datetime
 from google import genai
@@ -23,12 +24,12 @@ FOLDER_ID = os.getenv("GDRIVE_FOLDER_ID")
 
 DB_PATH = "knowledge_index.db"
 _last_sync_time = 0
-SYNC_INTERVAL = 900
+SYNC_INTERVAL = 600
+db_lock = threading.Lock()  # ล็อกเพื่อป้องกัน Thread แย่งกันเขียน SQLite
 
-# ระบบเก็บสถานะและ Log การทำงานแบบเรียลไทม์สำหรับหน้า Admin
 SYSTEM_LOGS = deque(maxlen=150)
 SYSTEM_STATE = {
-    "status": "idle",          # idle | syncing | thinking | searching_web | error
+    "status": "idle",
     "current_task": "พร้อมรับคำสั่ง",
     "active_requests": 0,
     "last_sync": "ยังไม่เคยซิงค์",
@@ -39,11 +40,10 @@ SYSTEM_STATE = {
 
 
 def add_log(level: str, source: str, message: str):
-    """บันทึก Log การทำงานพร้อมเวลาปัจจุบัน (เวลาไทย UTC+7)"""
     ts = datetime.now().strftime("%H:%M:%S")
     entry = {
         "time": ts,
-        "level": level,   # INFO | AI | SYNC | WEB | ERROR
+        "level": level,
         "source": source,
         "message": message
     }
@@ -51,22 +51,29 @@ def add_log(level: str, source: str, message: str):
     print(f"[{ts}] [{level}] ({source}) {message}")
 
 
+def get_db_connection():
+    """เชื่อมต่อ SQLite ด้วย WAL mode และ Timeout สูงขึ้น ป้องกัน Database Locked"""
+    conn = sqlite3.connect(DB_PATH, timeout=30.0)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+    return conn
+
+
 def update_db_stats():
-    """อัปเดตจำนวนเอกสารและท่อนข้อความใน SQLite"""
     try:
-        conn = sqlite3.connect(DB_PATH)
-        c = conn.cursor()
-        c.execute("SELECT COUNT(*) FROM documents WHERE active = 1")
-        SYSTEM_STATE["total_docs"] = c.fetchone()[0]
-        c.execute("SELECT COUNT(*) FROM chunks")
-        SYSTEM_STATE["total_chunks"] = c.fetchone()[0]
-        conn.close()
+        with db_lock:
+            conn = get_db_connection()
+            c = conn.cursor()
+            c.execute("SELECT COUNT(*) FROM documents WHERE active = 1")
+            SYSTEM_STATE["total_docs"] = c.fetchone()[0]
+            c.execute("SELECT COUNT(*) FROM chunks")
+            SYSTEM_STATE["total_chunks"] = c.fetchone()[0]
+            conn.close()
     except Exception:
         pass
 
 
 def get_system_monitor() -> dict:
-    """ส่งข้อมูลสถานะการทำงานและ Log ทั้งหมดให้หน้า Admin"""
     update_db_stats()
     return {
         "state": SYSTEM_STATE,
@@ -87,32 +94,33 @@ def get_drive_service():
 
 
 def init_db():
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS documents (
-            id TEXT PRIMARY KEY,
-            drive_file_id TEXT,
-            name TEXT,
-            category TEXT,
-            type TEXT,
-            active INTEGER DEFAULT 1,
-            confidential INTEGER DEFAULT 0,
-            created_at TEXT
-        )
-    """)
-    c.execute("""
-        CREATE TABLE IF NOT EXISTS chunks (
-            chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,
-            doc_id TEXT,
-            doc_name TEXT,
-            category TEXT,
-            content TEXT,
-            FOREIGN KEY(doc_id) REFERENCES documents(id) ON DELETE CASCADE
-        )
-    """)
-    conn.commit()
-    conn.close()
+    with db_lock:
+        conn = get_db_connection()
+        c = conn.cursor()
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS documents (
+                id TEXT PRIMARY KEY,
+                drive_file_id TEXT,
+                name TEXT,
+                category TEXT,
+                type TEXT,
+                active INTEGER DEFAULT 1,
+                confidential INTEGER DEFAULT 0,
+                created_at TEXT
+            )
+        """)
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS chunks (
+                chunk_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                doc_id TEXT,
+                doc_name TEXT,
+                category TEXT,
+                content TEXT,
+                FOREIGN KEY(doc_id) REFERENCES documents(id) ON DELETE CASCADE
+            )
+        """)
+        conn.commit()
+        conn.close()
     update_db_stats()
 
 
@@ -122,10 +130,9 @@ init_db()
 def _ocr_pdf_with_gemini(filename: str, content_bytes: bytes) -> str:
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or len(content_bytes) > 10 * 1024 * 1024:
-        add_log("ERROR", "OCR", f"ข้ามไฟล์ '{filename}' (ขนาดเกิน 10MB หรือไม่พบ API Key)")
         return ""
     try:
-        SYSTEM_STATE["current_task"] = f"กำลังใช้ Gemini OCR อ่านไฟล์สแกน: {filename}"
+        SYSTEM_STATE["current_task"] = f"กำลังใช้ Gemini OCR ถอดข้อความ: {filename}"
         add_log("SYNC", "OCR", f"กำลังใช้ Gemini OCR ถอดข้อความจาก: {filename}")
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
@@ -236,72 +243,74 @@ def sync_drive_to_sqlite(force_refresh: bool = False):
 
     SYSTEM_STATE["status"] = "syncing"
     SYSTEM_STATE["current_task"] = "กำลังสแกนไฟล์ใน Google Drive..."
-    add_log("SYNC", "GDRIVE", "เริ่มตรวจสอบและซิงค์ไฟล์จาก Google Drive...")
+    add_log("SYNC", "GDRIVE", "เริ่มซิงค์ไฟล์จาก Google Drive...")
 
     try:
         service = get_drive_service()
         drive_files = _list_files_recursive(service, FOLDER_ID)
         drive_ids = {f["id"] for f in drive_files}
 
-        conn = sqlite3.connect(DB_PATH)
-        c = conn.cursor()
+        with db_lock:
+            conn = get_db_connection()
+            c = conn.cursor()
 
-        c.execute("SELECT id, drive_file_id, name FROM documents WHERE drive_file_id IS NOT NULL")
-        for doc_id, d_id, d_name in c.fetchall():
-            if d_id not in drive_ids:
-                c.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
-                c.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
-                add_log("SYNC", "GDRIVE", f"ลบเอกสารที่ไม่อยู่ใน Drive แล้ว: {d_name}")
+            c.execute("SELECT id, drive_file_id, name FROM documents WHERE drive_file_id IS NOT NULL")
+            for doc_id, d_id, d_name in c.fetchall():
+                if d_id not in drive_ids:
+                    c.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
+                    c.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+                    add_log("SYNC", "GDRIVE", f"ลบเอกสารที่ไม่อยู่ใน Drive: {d_name}")
 
-        c.execute("SELECT drive_file_id FROM documents WHERE drive_file_id IS NOT NULL")
-        existing_ids = {row[0] for row in c.fetchall()}
+            c.execute("SELECT drive_file_id FROM documents WHERE drive_file_id IS NOT NULL")
+            existing_ids = {row[0] for row in c.fetchall()}
 
-        new_count = 0
-        for f in drive_files:
-            if f["id"] in existing_ids:
-                c.execute("UPDATE documents SET category = ? WHERE drive_file_id = ?", (f["category"], f["id"]))
-                c.execute("UPDATE chunks SET category = ? WHERE doc_id = ?", (f["category"], f["id"]))
-                continue
+            new_count = 0
+            for f in drive_files:
+                if f["id"] in existing_ids:
+                    c.execute("UPDATE documents SET category = ? WHERE drive_file_id = ?", (f["category"], f["id"]))
+                    c.execute("UPDATE chunks SET category = ? WHERE doc_id = ?", (f["category"], f["id"]))
+                    continue
 
-            SYSTEM_STATE["current_task"] = f"กำลังทำดัชนีไฟล์: [{f['category']}] {f['name']}"
-            add_log("SYNC", "INDEX", f"กำลังอ่านไฟล์ใหม่: [{f['category']}] {f['name']}")
+                SYSTEM_STATE["current_task"] = f"กำลังประมวลผล: [{f['category']}] {f['name']}"
+                add_log("SYNC", "INDEX", f"กำลังทำดัชนี: [{f['category']}] {f['name']}")
 
-            if f["mimeType"] == "application/vnd.google-apps.document":
-                req = service.files().export_media(fileId=f["id"], mimeType="text/plain")
-            elif f["mimeType"] == "application/vnd.google-apps.spreadsheet":
-                req = service.files().export_media(fileId=f["id"], mimeType="text/csv")
-            else:
-                req = service.files().get_media(fileId=f["id"], supportsAllDrives=True)
+                if f["mimeType"] == "application/vnd.google-apps.document":
+                    req = service.files().export_media(fileId=f["id"], mimeType="text/plain")
+                elif f["mimeType"] == "application/vnd.google-apps.spreadsheet":
+                    req = service.files().export_media(fileId=f["id"], mimeType="text/csv")
+                else:
+                    req = service.files().get_media(fileId=f["id"], supportsAllDrives=True)
 
-            fh = io.BytesIO()
-            downloader = MediaIoBaseDownload(fh, req)
-            done = False
-            while not done:
-                _, done = downloader.next_chunk()
+                fh = io.BytesIO()
+                downloader = MediaIoBaseDownload(fh, req)
+                done = False
+                while not done:
+                    _, done = downloader.next_chunk()
 
-            ext_name = f["name"] + (".txt" if "google-apps" in f["mimeType"] else "")
-            extracted = extract_text_bytes(ext_name, fh.getvalue())
-            if extracted:
-                created_str = f.get("createdTime", "")[:16].replace("T", " ")
-                chunks = split_into_chunks(extracted)
-                c.execute(
-                    "INSERT INTO documents (id, drive_file_id, name, category, type, active, confidential, created_at) VALUES (?, ?, ?, ?, ?, 1, 0, ?)",
-                    (f["id"], f["id"], f["name"], f["category"], "gdrive_direct", created_str)
-                )
-                for chunk in chunks:
+                ext_name = f["name"] + (".txt" if "google-apps" in f["mimeType"] else "")
+                extracted = extract_text_bytes(ext_name, fh.getvalue())
+                if extracted:
+                    created_str = f.get("createdTime", "")[:16].replace("T", " ")
+                    chunks = split_into_chunks(extracted)
                     c.execute(
-                        "INSERT INTO chunks (doc_id, doc_name, category, content) VALUES (?, ?, ?, ?)",
-                        (f["id"], f["name"], f["category"], chunk)
+                        "INSERT INTO documents (id, drive_file_id, name, category, type, active, confidential, created_at) VALUES (?, ?, ?, ?, ?, 1, 0, ?)",
+                        (f["id"], f["id"], f["name"], f["category"], "gdrive_direct", created_str)
                     )
-                conn.commit()
-                new_count += 1
-                add_log("SYNC", "INDEX", f"บันทึกสำเร็จ: {f['name']} ({len(chunks)} ท่อนข้อความ)")
+                    for chunk in chunks:
+                        c.execute(
+                            "INSERT INTO chunks (doc_id, doc_name, category, content) VALUES (?, ?, ?, ?)",
+                            (f["id"], f["name"], f["category"], chunk)
+                        )
+                    conn.commit()
+                    new_count += 1
+                    add_log("SYNC", "INDEX", f"บันทึกสำเร็จ: {f['name']} ({len(chunks)} ท่อน)")
 
-        conn.close()
+            conn.close()
+
         _last_sync_time = now
         SYSTEM_STATE["last_sync"] = datetime.now().strftime("%H:%M:%S")
         update_db_stats()
-        add_log("SYNC", "GDRIVE", f"ซิงค์เสร็จสมบูรณ์ (เพิ่มใหม่ {new_count} ไฟล์ | รวม {SYSTEM_STATE['total_docs']} ไฟล์, {SYSTEM_STATE['total_chunks']} ท่อน)")
+        add_log("SYNC", "GDRIVE", f"ซิงค์เสร็จสมบูรณ์ (เพิ่มใหม่ {new_count} ไฟล์ | รวม {SYSTEM_STATE['total_docs']} ไฟล์)")
     except Exception as e:
         add_log("ERROR", "GDRIVE", f"ซิงค์ไฟล์ผิดพลาด: {e}")
     finally:
@@ -311,112 +320,122 @@ def sync_drive_to_sqlite(force_refresh: bool = False):
 
 
 def search_indexed_chunks(keywords: list[str], allow_confidential: bool = False, limit: int = 4) -> tuple[list[dict], int]:
-    if _last_sync_time == 0:
-        sync_drive_to_sqlite(force_refresh=False)
+    try:
+        with db_lock:
+            conn = get_db_connection()
+            c = conn.cursor()
 
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
+            conf_clause = "" if allow_confidential else "AND d.confidential = 0"
+            c.execute(f"SELECT COUNT(*) FROM documents d WHERE d.active = 1 {conf_clause}")
+            active_doc_count = c.fetchone()[0]
 
-    conf_clause = "" if allow_confidential else "AND d.confidential = 0"
-    c.execute(f"SELECT COUNT(*) FROM documents d WHERE d.active = 1 {conf_clause}")
-    active_doc_count = c.fetchone()[0]
+            if not keywords:
+                conn.close()
+                return [], active_doc_count
 
-    if not keywords:
-        conn.close()
-        return [], active_doc_count
+            top_kw = sorted(keywords, key=len, reverse=True)[:8]
+            like_conditions = " OR ".join(["ch.content LIKE ? OR ch.doc_name LIKE ? OR ch.category LIKE ?" for _ in top_kw])
+            params = []
+            for kw in top_kw:
+                pattern = f"%{kw}%"
+                params.extend([pattern, pattern, pattern])
 
-    top_kw = sorted(keywords, key=len, reverse=True)[:8]
-    like_conditions = " OR ".join(["ch.content LIKE ? OR ch.doc_name LIKE ? OR ch.category LIKE ?" for _ in top_kw])
-    params = []
-    for kw in top_kw:
-        pattern = f"%{kw}%"
-        params.extend([pattern, pattern, pattern])
+            query_sql = f"""
+                SELECT ch.doc_name, ch.category, ch.content
+                FROM chunks ch
+                JOIN documents d ON ch.doc_id = d.id
+                WHERE d.active = 1 {conf_clause} AND ({like_conditions})
+                LIMIT 120
+            """
+            c.execute(query_sql, params)
+            rows = c.fetchall()
+            conn.close()
 
-    query_sql = f"""
-        SELECT ch.doc_name, ch.category, ch.content
-        FROM chunks ch
-        JOIN documents d ON ch.doc_id = d.id
-        WHERE d.active = 1 {conf_clause} AND ({like_conditions})
-        LIMIT 120
-    """
-    c.execute(query_sql, params)
-    rows = c.fetchall()
-    conn.close()
+            scored = []
+            for doc_name, category, content in rows:
+                title_lower = f"{category} {doc_name}".lower()
+                body_lower = content.lower()
+                title_score = sum(title_lower.count(kw) * 4 for kw in keywords)
+                body_score = sum(min(body_lower.count(kw), 3) for kw in keywords)
+                if body_score > 0:
+                    scored.append((title_score + body_score, doc_name, category, content))
 
-    scored = []
-    for doc_name, category, content in rows:
-        title_lower = f"{category} {doc_name}".lower()
-        body_lower = content.lower()
-        title_score = sum(title_lower.count(kw) * 4 for kw in keywords)
-        body_score = sum(min(body_lower.count(kw), 3) for kw in keywords)
-        if body_score > 0:
-            scored.append((title_score + body_score, doc_name, category, content))
-
-    scored.sort(key=lambda x: x[0], reverse=True)
-    results = [{"doc_name": r[1], "category": r[2], "content": r[3]} for r in scored[:limit * 2]]
-    return results, active_doc_count
+            scored.sort(key=lambda x: x[0], reverse=True)
+            results = [{"doc_name": r[1], "category": r[2], "content": r[3]} for r in scored[:limit * 2]]
+            return results, active_doc_count
+    except Exception as e:
+        add_log("ERROR", "SQLITE", f"ค้นหาฐานข้อมูลผิดพลาด: {e}")
+        return [], 0
 
 
 def get_all_sources(force_refresh: bool = False) -> list:
     sync_drive_to_sqlite(force_refresh=force_refresh)
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    c.execute("SELECT id, drive_file_id, name, category, type, active, confidential, created_at FROM documents ORDER BY category, name")
-    docs = []
-    for row in c.fetchall():
-        docs.append({
-            "id": row[0],
-            "drive_file_id": row[1],
-            "name": f"[{row[3]}] {row[2]}",
-            "type": row[4],
-            "active": bool(row[5]),
-            "confidential": bool(row[6]),
-            "created_at": row[7]
-        })
-    conn.close()
-    return docs
+    try:
+        with db_lock:
+            conn = get_db_connection()
+            c = conn.cursor()
+            c.execute("SELECT id, drive_file_id, name, category, type, active, confidential, created_at FROM documents ORDER BY category, name")
+            docs = []
+            for row in c.fetchall():
+                docs.append({
+                    "id": row[0],
+                    "drive_file_id": row[1],
+                    "name": f"[{row[3]}] {row[2]}",
+                    "type": row[4],
+                    "active": bool(row[5]),
+                    "confidential": bool(row[6]),
+                    "created_at": row[7]
+                })
+            conn.close()
+            return docs
+    except Exception:
+        return []
 
 
 def save_sources(sources: list):
-    conn = sqlite3.connect(DB_PATH)
-    c = conn.cursor()
-    existing_db_ids = {row[0] for row in c.execute("SELECT id FROM documents").fetchall()}
-    incoming_ids = {s["id"] for s in sources}
+    try:
+        with db_lock:
+            conn = get_db_connection()
+            c = conn.cursor()
+            existing_db_ids = {row[0] for row in c.execute("SELECT id FROM documents").fetchall()}
+            incoming_ids = {s["id"] for s in sources}
 
-    for old_id in existing_db_ids - incoming_ids:
-        c.execute("DELETE FROM chunks WHERE doc_id = ?", (old_id,))
-        c.execute("DELETE FROM documents WHERE id = ?", (old_id,))
+            for old_id in existing_db_ids - incoming_ids:
+                c.execute("DELETE FROM chunks WHERE doc_id = ?", (old_id,))
+                c.execute("DELETE FROM documents WHERE id = ?", (old_id,))
 
-    for s in sources:
-        if s["id"] in existing_db_ids:
-            c.execute(
-                "UPDATE documents SET active = ?, confidential = ? WHERE id = ?",
-                (1 if s.get("active", True) else 0, 1 if s.get("confidential", False) else 0, s["id"])
-            )
-        elif s.get("content"):
-            doc_id = s.get("drive_file_id") or s["id"]
-            c.execute(
-                "INSERT OR REPLACE INTO documents (id, drive_file_id, name, category, type, active, confidential, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    doc_id,
-                    s.get("drive_file_id"),
-                    s["name"],
-                    "อัปโหลด/โน้ต",
-                    s.get("type", "text"),
-                    1 if s.get("active", True) else 0,
-                    1 if s.get("confidential", False) else 0,
-                    s.get("created_at", "")
-                )
-            )
-            c.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
-            for chunk in split_into_chunks(s["content"]):
-                c.execute(
-                    "INSERT INTO chunks (doc_id, doc_name, category, content) VALUES (?, ?, ?, ?)",
-                    (doc_id, s["name"], "อัปโหลด/โน้ต", chunk)
-                )
-    conn.commit()
-    conn.close()
-    update_db_stats()
+            for s in sources:
+                if s["id"] in existing_db_ids:
+                    c.execute(
+                        "UPDATE documents SET active = ?, confidential = ? WHERE id = ?",
+                        (1 if s.get("active", True) else 0, 1 if s.get("confidential", False) else 0, s["id"])
+                    )
+                elif s.get("content"):
+                    doc_id = s.get("drive_file_id") or s["id"]
+                    c.execute(
+                        "INSERT OR REPLACE INTO documents (id, drive_file_id, name, category, type, active, confidential, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                        (
+                            doc_id,
+                            s.get("drive_file_id"),
+                            s["name"],
+                            "อัปโหลด/โน้ต",
+                            s.get("type", "text"),
+                            1 if s.get("active", True) else 0,
+                            1 if s.get("confidential", False) else 0,
+                            s.get("created_at", "")
+                        )
+                    )
+                    c.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
+                    for chunk in split_into_chunks(s["content"]):
+                        c.execute(
+                            "INSERT INTO chunks (doc_id, doc_name, category, content) VALUES (?, ?, ?, ?)",
+                            (doc_id, s["name"], "อัปโหลด/โน้ต", chunk)
+                        )
+            conn.commit()
+            conn.close()
+        update_db_stats()
+    except Exception as e:
+        add_log("ERROR", "SAVE", f"บันทึกข้อมูล SQLite ล้มเหลว: {e}")
 
 
 def upload_file_to_drive(filename: str, content_bytes: bytes, mime_type: str = "application/octet-stream") -> str:
