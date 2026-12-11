@@ -7,7 +7,7 @@ from datetime import datetime, date
 from google import genai
 from google.genai import types
 from dotenv import load_dotenv
-from gdrive_storage import get_all_sources
+from gdrive_storage import get_all_sources, save_sources
 
 load_dotenv()
 
