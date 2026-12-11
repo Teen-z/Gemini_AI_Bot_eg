@@ -240,15 +240,6 @@ def is_leaking_bulk_ids(response_text: str) -> bool:
     return len(re.findall(r'\b\d{6}\b', response_text)) > 2
 
 
-def is_temporary_error(error):
-    status = getattr(error, "code", None) or getattr(error, "status_code", None)
-    error_text = str(error).upper()
-    status_text = str(status).upper()
-    temporary_codes = ["429", "500", "503", "504"]
-    temporary_messages = ["UNAVAILABLE", "RESOURCE_EXHAUSTED", "INTERNAL", "DEADLINE_EXCEEDED", "TOO MANY REQUESTS"]
-    return any(c in status_text or c in error_text for c in temporary_codes) or any(m in error_text for m in temporary_messages)
-
-
 def ask_ai(
     message: str,
     history: list = None,
@@ -270,16 +261,7 @@ def ask_ai(
 
     contents.append(types.Content(role="user", parts=user_parts))
 
-    env_model = os.getenv("GEMINI_MODEL", "").strip()
-    target_models = list(dict.fromkeys([
-        m for m in [
-            env_model,
-            "gemini-3.8-flash",
-            "gemini-3.6-flash",
-            "gemini-3.5-flash-lite",
-            "gemini-3.1-flash-lite-preview",
-        ] if m
-    ]))
+    current_model = "gemini-3.5-flash-lite"
 
     current_system_prompt, sources_footer = build_system_prompt(
         message,
@@ -288,37 +270,34 @@ def ask_ai(
         platform=platform
     )
 
-    for current_model in target_models:
-        try:
-            response = client.models.generate_content(
-                model=current_model,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=current_system_prompt,
-                    max_output_tokens=2048,
-                    temperature=0.1
-                )
+    try:
+        response = client.models.generate_content(
+            model=current_model,
+            contents=contents,
+            config=types.GenerateContentConfig(
+                system_instruction=current_system_prompt,
+                max_output_tokens=2048,
+                temperature=0.1
             )
+        )
 
-            try:
-                text_out = response.text
-            except ValueError:
-                return "ขออภัยครับ ระบบไม่สามารถดำเนินการตามคำขอนี้ได้"
+        try:
+            text_out = response.text
+        except ValueError:
+            return "ขออภัยครับ ระบบไม่สามารถดำเนินการตามคำขอนี้ได้"
 
-            if text_out:
-                reply = text_out.strip()
-                if not allow_confidential and is_leaking_bulk_ids(reply):
-                    return "ขออภัยครับ เพื่อความปลอดภัยของข้อมูลส่วนบุคคล ระบบไม่สามารถแสดงรายการเลขประจำตัวทั้งหมดได้ กรุณาระบุเลขประจำตัวหรือชื่อ-นามสกุลของคุณเพื่อตรวจสอบเฉพาะบุคคลครับ"
+        if text_out:
+            reply = text_out.strip()
+            if not allow_confidential and is_leaking_bulk_ids(reply):
+                return "ขออภัยครับ เพื่อความปลอดภัยของข้อมูลส่วนบุคคล ระบบไม่สามารถแสดงรายการเลขประจำตัวทั้งหมดได้ กรุณาระบุเลขประจำตัวหรือชื่อ-นามสกุลของคุณเพื่อตรวจสอบเฉพาะบุคคลครับ"
 
-                if sources_footer:
-                    reply += sources_footer
+            if sources_footer:
+                reply += sources_footer
 
-                return reply
+            return reply
 
-        except Exception as error:
-            print(f"GEMINI ERROR ({current_model}): {error}")
-            if is_temporary_error(error) or "404" in str(error) or "NOT_FOUND" in str(error):
-                continue
-            continue
+    except Exception as error:
+        print(f"GEMINI ERROR ({current_model}): {error}")
+        raise RuntimeError("ขณะนี้ระบบ AI ไม่สามารถตอบได้ กรุณาลองใหม่อีกครั้ง")
 
     raise RuntimeError("ขณะนี้ระบบ AI ไม่สามารถตอบได้ กรุณาลองใหม่อีกครั้ง")

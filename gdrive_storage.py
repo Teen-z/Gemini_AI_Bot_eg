@@ -39,7 +39,7 @@ def get_drive_service():
 
 
 def init_db():
-    """สร้างฐานข้อมูล SQLite สำหรับเก็บดัชนีข้อความที่หั่นท่อนแล้ว (ค้นหาเร็วขึ้น 10 เท่า)"""
+    """สร้างฐานข้อมูล SQLite สำหรับเก็บดัชนีข้อความที่หั่นท่อนแล้ว"""
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     c.execute("""
@@ -79,7 +79,7 @@ def _ocr_pdf_with_gemini(filename: str, content_bytes: bytes) -> str:
     try:
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
-            model="gemini-3.1-flash-lite-preview",
+            model="gemini-3.5-flash-lite",
             contents=[
                 types.Part.from_bytes(data=content_bytes, mime_type="application/pdf"),
                 types.Part.from_text(text="ถอดข้อความและข้อมูลในตารางทั้งหมดจากเอกสาร PDF นี้เป็นข้อความล้วนภาษาเดิม โดยไม่ต้องสรุปหรือเพิ่มคำอธิบายใดๆ")
@@ -210,7 +210,6 @@ def sync_drive_to_sqlite(force_refresh: bool = False):
 
         for f in drive_files:
             if f["id"] in existing_ids:
-                # อัปเดตชื่อหมวดหมู่เผื่อมีการย้ายโฟลเดอร์ใน Drive
                 c.execute("UPDATE documents SET category = ? WHERE drive_file_id = ?", (f["category"], f["id"]))
                 c.execute("UPDATE chunks SET category = ? WHERE doc_id = ?", (f["category"], f["id"]))
                 continue
@@ -251,8 +250,10 @@ def sync_drive_to_sqlite(force_refresh: bool = False):
 
 
 def search_indexed_chunks(keywords: list[str], allow_confidential: bool = False, limit: int = 4) -> tuple[list[dict], int]:
-    """ค้นหาท่อนข้อความที่ตรงกับคำถามจาก SQLite อย่างรวดเร็ว"""
-    sync_drive_to_sqlite(force_refresh=False)
+    """ค้นหาท่อนข้อความที่ตรงกับคำถามจาก SQLite อย่างรวดเร็วโดยไม่บล็อกคำถาม"""
+    if _last_sync_time == 0:
+        sync_drive_to_sqlite(force_refresh=False)
+
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
 
@@ -318,7 +319,7 @@ def get_all_sources(force_refresh: bool = False) -> list:
 
 
 def save_sources(sources: list):
-    """อัปเดตสถานะ Active / Confidential / เพิ่มโน้ต / ลบข้อมูล (เข้ากันได้กับ main.py และ discord_bot.py 100%)"""
+    """อัปเดตสถานะ Active / Confidential / เพิ่มโน้ต / ลบข้อมูล"""
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     existing_db_ids = {row[0] for row in c.execute("SELECT id FROM documents").fetchall()}
