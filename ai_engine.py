@@ -3,11 +3,11 @@ import re
 import json
 import difflib
 import requests
-from datetime import datetime, date
+from datetime import datetime
 from google import genai
 from google.genai import types
 from dotenv import load_dotenv
-from gdrive_storage import get_all_sources, save_sources
+from gdrive_storage import get_all_sources, save_sources, search_indexed_chunks
 
 load_dotenv()
 
@@ -24,14 +24,12 @@ def get_org_profile() -> dict:
         "organization_name": os.getenv("ORG_NAME", "องค์กร / หน่วยงานของคุณ"),
         "working_hours": os.getenv("ORG_HOURS", "วันจันทร์ - วันศุกร์ เวลา 08:30 - 16:30 น. (หยุดวันเสาร์-อาทิตย์ และวันหยุดนักขัตฤกษ์)"),
         "contact_info": os.getenv("ORG_CONTACT", "ติดต่อฝ่ายธุรการ หรือสอบถามผ่านแอดมินในช่องทางนี้"),
-        "bot_capabilities": "ช่วยตอบคำถามจากเอกสารกฎหมายในคลังความรู้ Google Drive, ตรวจสอบสิทธิ์รายบุคคล, วิเคราะห์รูปภาพ และค้นหาข้อมูลปัจจุบันจากอินเทอร์เน็ต"
+        "bot_capabilities": "ช่วยตอบคำถามจากเอกสารกฎหมายและมาตรฐาน QSSHE/ISO ในคลังความรู้ Google Drive, ตรวจสอบสิทธิ์รายบุคคล, วิเคราะห์รูปภาพ และค้นหาข้อมูลปัจจุบันจากอินเทอร์เน็ต"
     }
 
 
 def get_rich_datetime_context() -> str:
     now = datetime.now()
-    today = now.date()
-
     thai_days = ["จันทร์", "อังคาร", "พุธ", "พฤหัสบดี", "ศุกร์", "เสาร์", "อาทิตย์"]
     thai_months = [
         "", "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน",
@@ -74,7 +72,7 @@ def tokenize_thai_and_eng(text: str) -> list[str]:
     stop_words = {
         "คือ", "อะไร", "ยังไง", "อย่างไร", "บ้าง", "ไหม", "ครับ", "ค่ะ",
         "ช่วย", "อธิบาย", "ขอ", "ข้อมูล", "เกี่ยวกับ", "เรื่อง", "ตาม",
-        "และ", "หรือ", "ที่", "ใน", "ของ", "ได้", "มี", "เป็น", "จะ", "ต้อง"
+        "และ", "หรือ", "ที่", "ใน", "ของ", "ได้", "มี", "เป็น", "จะ", "ต้อง", "สรุป", "สาระสำคัญ"
     }
     for chunk in thai_chunks:
         if len(chunk) >= 2 and chunk not in stop_words:
@@ -97,63 +95,24 @@ def is_duplicate_chunk(new_text: str, existing_texts: list[str], threshold: floa
     return False
 
 
-def split_into_chunks(content: str, max_chunk_size: int = 1800) -> list[str]:
-    paragraphs = re.split(r'\n\s*\n', content)
-    chunks = []
-    current_chunk = ""
-    for p in paragraphs:
-        p = p.strip()
-        if not p:
-            continue
-        if len(current_chunk) + len(p) + 2 <= max_chunk_size:
-            current_chunk += ("\n\n" + p if current_chunk else p)
-        else:
-            if current_chunk:
-                chunks.append(current_chunk)
-            current_chunk = p[:max_chunk_size]
-    if current_chunk:
-        chunks.append(current_chunk)
-    return chunks
-
-
 def get_relevant_knowledge(query: str, history: list = None, allow_confidential: bool = False) -> tuple[str, int]:
-    sources = get_all_sources()
     keywords = tokenize_thai_and_eng(query)
     if not keywords and history:
         last_user = next((item["text"] for item in reversed(history) if item["role"] == "user"), "")
         keywords = tokenize_thai_and_eng(last_user)
 
-    scored_chunks = []
-    active_doc_count = 0
-
-    for src in sources:
-        if not src.get("active", True) or not src.get("content"):
-            continue
-        if src.get("confidential", False) and not allow_confidential:
-            continue
-
-        active_doc_count += 1
-        doc_name = src.get("name", "เอกสาร")
-        title_score = sum(doc_name.lower().count(kw) * 4 for kw in keywords)
-        clean_content = redact_sensitive_patterns(src["content"])
-
-        for chunk in split_into_chunks(clean_content, max_chunk_size=1800):
-            chunk_lower = chunk.lower()
-            content_score = sum(min(chunk_lower.count(kw), 3) for kw in keywords)
-            if content_score > 0:
-                scored_chunks.append((title_score + content_score, doc_name, chunk))
-
-    scored_chunks.sort(key=lambda x: x[0], reverse=True)
+    candidates, active_doc_count = search_indexed_chunks(keywords, allow_confidential=allow_confidential, limit=4)
 
     active_texts = []
     total_chars = 0
-    for _, doc_name, chunk in scored_chunks:
+    for item in candidates:
         if len(active_texts) >= 4:
             break
-        if is_duplicate_chunk(chunk, active_texts):
+        clean_chunk = redact_sensitive_patterns(item["content"])
+        if is_duplicate_chunk(clean_chunk, active_texts):
             continue
-        formatted = f"--- ข้อมูลจาก: {doc_name} ---\n{chunk}"
-        if total_chars + len(formatted) > 8000:
+        formatted = f"--- หมวดหมู่: {item['category']} | เอกสาร: {item['doc_name']} ---\n{clean_chunk}"
+        if total_chars + len(formatted) > 7000:
             break
         active_texts.append(formatted)
         total_chars += len(formatted)
@@ -162,12 +121,10 @@ def get_relevant_knowledge(query: str, history: list = None, allow_confidential:
 
 
 def needs_web_search(query: str, has_local_knowledge: bool) -> bool:
-    """ตัดสินใจว่าคำถามนี้จำเป็นต้องค้นหาอินเทอร์เน็ตหรือไม่ (ช่วยประหยัดโควต้าฟรี)"""
     if not TAVILY_API_KEY:
         return False
 
     q = query.lower()
-    # คำที่บ่งบอกว่าต้องการข้อมูลสดใหม่จากเน็ตแน่นอน
     realtime_triggers = [
         "วันนี้", "ล่าสุด", "เมื่อคืน", "เมื่อวาน", "ตอนนี้", "ปัจจุบัน", "ปี 2569", "ปี 2026",
         "ราคาทอง", "ค่าเงิน", "ดอลลาร์", "หุ้น", "บิทคอยน์", "น้ำมัน",
@@ -177,7 +134,6 @@ def needs_web_search(query: str, has_local_knowledge: bool) -> bool:
     if any(word in q for word in realtime_triggers):
         return True
 
-    # หากถามเรื่องทั่วไปที่ไม่มีในคลังความรู้ Google Drive และไม่ใช่แค่คำทักทายสั้นๆ ให้ค้นหาเสริม
     greetings = {"สวัสดี", "หวัดดี", "ขอบคุณ", "ทดสอบ", "test", "hi", "hello"}
     if not has_local_knowledge and len(q.strip()) > 8 and q.strip() not in greetings:
         return True
@@ -186,12 +142,10 @@ def needs_web_search(query: str, has_local_knowledge: bool) -> bool:
 
 
 def search_web_tavily(query: str) -> tuple[str, str]:
-    """ค้นหาข้อมูลจริงจากอินเทอร์เน็ตผ่าน Tavily API"""
     if not TAVILY_API_KEY:
         return "", ""
 
     try:
-        # แนบปี ค.ศ. ปัจจุบันเพื่อให้ได้ผลลัพธ์ล่าสุด
         now = datetime.now()
         enriched_query = f"{query} (ปี {now.year + 543} / {now.year})"
 
@@ -267,7 +221,7 @@ def build_system_prompt(
 
 === 4. แนวทางการตอบและการป้องกันข้อมูลคลาดเคลื่อน ===
 - **ลำดับความสำคัญของข้อมูล:**
-  1. หากเป็นเรื่องกฎหมายหรือระเบียบภายใน ให้ยึดตาม **"คลังความรู้ (KNOWLEDGE BASE)"** เป็นหลัก
+  1. หากเป็นเรื่องกฎหมาย มาตรฐาน QSSHE/ISO หรือระเบียบภายใน ให้ยึดตาม **"คลังความรู้ (KNOWLEDGE BASE)"** เป็นหลัก
   2. หากเป็นเหตุการณ์ปัจจุบัน ข่าวสาร ราคาทอง ค่าเงิน ผลกีฬา หรือข้อมูลภายนอก ให้ยึดตาม **"ข้อมูลค้นหาจากอินเทอร์เน็ต (WEB SEARCH RESULTS)"** ด้านล่างนี้เท่านั้น
 - **ห้ามเดาหรือแต่งตัวเลขเองเด็ดขาด:** หากไม่มีข้อมูลปรากฏทั้งในคลังความรู้และผลค้นหาจากอินเทอร์เน็ต ให้ตอบตามตรงว่า *"ขออภัยครับ ไม่พบข้อมูลล่าสุดในส่วนนี้ กรุณาตรวจสอบจากแหล่งข้อมูลที่เป็นทางการโดยตรงครับ"*
 - หากคำถามมีหลายเงื่อนไข ให้แยกตอบเป็นข้อๆ อย่างชัดเจน และห้ามนำข้อมูลคนละฉบับมาผสมกัน
@@ -316,7 +270,6 @@ def ask_ai(
 
     contents.append(types.Content(role="user", parts=user_parts))
 
-    # ใช้โมเดลรุ่นฉลาดล่าสุดในกลุ่ม Free Tier ของ Gemini
     env_model = os.getenv("GEMINI_MODEL", "").strip()
     target_models = list(dict.fromkeys([
         m for m in [
