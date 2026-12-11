@@ -18,11 +18,16 @@ from gdrive_storage import (
     save_sources,
     extract_text_bytes,
     upload_file_to_drive,
-    delete_file_from_drive
+    delete_file_from_drive,
+    sync_drive_to_sqlite,
+    get_system_monitor,
+    SYSTEM_LOGS,
+    add_log
 )
 from discord_bot import start_discord, stop_discord
 
 discord_task = None
+sync_task = None
 web_chat_history = defaultdict(list)
 MAX_WEB_HISTORY = 10
 MAX_UPLOAD_SIZE = 15 * 1024 * 1024
@@ -30,7 +35,9 @@ MAX_UPLOAD_SIZE = 15 * 1024 * 1024
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global discord_task
+    global discord_task, sync_task
+    add_log("INFO", "SERVER", "เริ่มต้นระบบ Backend Server...")
+    sync_task = asyncio.create_task(asyncio.to_thread(sync_drive_to_sqlite, True))
     if os.getenv("DISCORD_TOKEN"):
         discord_task = asyncio.create_task(start_discord())
     await asyncio.sleep(0)
@@ -47,7 +54,6 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="AI Cloud Knowledge Base Assistant", lifespan=lifespan)
 
-# อนุญาตให้หน้าเว็บที่รันบน GitHub Pages เรียกใช้งาน API ข้ามโดเมนได้
 raw_origins = os.getenv("ALLOWED_ORIGINS", "*")
 allowed_origins = [origin.strip().rstrip("/") for origin in raw_origins.split(",") if origin.strip()]
 if not allowed_origins:
@@ -98,7 +104,7 @@ def verify_admin(key: str):
 @app.get("/")
 @app.get("/api/health")
 async def health():
-    return {"status": "online", "storage": "Google Drive"}
+    return {"status": "online", "storage": "SQLite + Google Drive"}
 
 
 @app.post("/api/chat")
@@ -133,6 +139,20 @@ async def chat(data: ChatRequest, request: Request):
         raise HTTPException(status_code=503, detail="AI ไม่สามารถตอบคำถามได้ในขณะนี้")
 
 
+@app.get("/api/admin/monitor")
+async def admin_monitor(admin_key: str):
+    verify_admin(admin_key)
+    return {"success": True, **get_system_monitor()}
+
+
+@app.post("/api/admin/logs/clear")
+async def clear_admin_logs(admin_key: str):
+    verify_admin(admin_key)
+    SYSTEM_LOGS.clear()
+    add_log("INFO", "ADMIN", "ล้างประวัติ Log เรียบร้อยแล้ว")
+    return {"success": True}
+
+
 @app.get("/api/admin/sources")
 async def get_sources(admin_key: str):
     verify_admin(admin_key)
@@ -143,7 +163,7 @@ async def get_sources(admin_key: str):
 @app.post("/api/admin/sources/text")
 async def add_text_source(data: AddTextRequest):
     verify_admin(data.admin_key)
-    sources = await asyncio.to_thread(get_all_sources, True)
+    sources = await asyncio.to_thread(get_all_sources, False)
     new_source = {
         "id": str(uuid.uuid4()),
         "name": data.title,
@@ -155,7 +175,8 @@ async def add_text_source(data: AddTextRequest):
     }
     sources.append(new_source)
     await asyncio.to_thread(save_sources, sources)
-    return {"success": True, "message": "บันทึกโน้ตลง Google Drive เรียบร้อย"}
+    add_log("INFO", "ADMIN", f"เพิ่มโน้ตความรู้ใหม่: '{data.title}'")
+    return {"success": True, "message": "บันทึกโน้ตเรียบร้อย"}
 
 
 @app.post("/api/admin/sources/upload")
@@ -176,7 +197,6 @@ async def upload_source_file(
     if not text:
         raise HTTPException(status_code=400, detail="ไฟล์ไม่มีข้อความที่สามารถอ่านได้")
 
-    # อัปโหลดไฟล์จริงขึ้น Google Drive
     drive_file_id = await asyncio.to_thread(
         upload_file_to_drive,
         safe_filename,
@@ -184,7 +204,7 @@ async def upload_source_file(
         file.content_type or "application/octet-stream"
     )
 
-    sources = await asyncio.to_thread(get_all_sources, True)
+    sources = await asyncio.to_thread(get_all_sources, False)
     new_source = {
         "id": str(uuid.uuid4()),
         "drive_file_id": drive_file_id,
@@ -197,13 +217,14 @@ async def upload_source_file(
     }
     sources.append(new_source)
     await asyncio.to_thread(save_sources, sources)
+    add_log("INFO", "ADMIN", f"อัปโหลดไฟล์ใหม่ '{safe_filename}' สำเร็จ")
     return {"success": True, "message": f"อัปโหลด '{safe_filename}' ขึ้น Google Drive เรียบร้อย"}
 
 
 @app.delete("/api/admin/sources/{source_id}")
 async def delete_source(source_id: str, admin_key: str):
     verify_admin(admin_key)
-    sources = await asyncio.to_thread(get_all_sources, True)
+    sources = await asyncio.to_thread(get_all_sources, False)
     source_to_delete = next((s for s in sources if s["id"] == source_id), None)
 
     if not source_to_delete:
@@ -214,13 +235,14 @@ async def delete_source(source_id: str, admin_key: str):
 
     updated_sources = [s for s in sources if s["id"] != source_id]
     await asyncio.to_thread(save_sources, updated_sources)
-    return {"success": True, "message": "ลบข้อมูลออกจาก Google Drive เรียบร้อยแล้ว"}
+    add_log("INFO", "ADMIN", f"ลบเอกสาร: '{source_to_delete['name']}'")
+    return {"success": True, "message": "ลบข้อมูลเรียบร้อยแล้ว"}
 
 
 @app.patch("/api/admin/sources/{source_id}/toggle")
 async def toggle_source(source_id: str, admin_key: str):
     verify_admin(admin_key)
-    sources = await asyncio.to_thread(get_all_sources, True)
+    sources = await asyncio.to_thread(get_all_sources, False)
     found = False
     for s in sources:
         if s["id"] == source_id:

@@ -1,13 +1,20 @@
 import os
 import re
 import json
+import time
 import difflib
 import requests
 from datetime import datetime
 from google import genai
 from google.genai import types
 from dotenv import load_dotenv
-from gdrive_storage import get_all_sources, save_sources, search_indexed_chunks
+from gdrive_storage import (
+    get_all_sources,
+    save_sources,
+    search_indexed_chunks,
+    add_log,
+    SYSTEM_STATE
+)
 
 load_dotenv()
 
@@ -95,7 +102,7 @@ def is_duplicate_chunk(new_text: str, existing_texts: list[str], threshold: floa
     return False
 
 
-def get_relevant_knowledge(query: str, history: list = None, allow_confidential: bool = False) -> tuple[str, int]:
+def get_relevant_knowledge(query: str, history: list = None, allow_confidential: bool = False) -> tuple[str, int, list[str]]:
     keywords = tokenize_thai_and_eng(query)
     if not keywords and history:
         last_user = next((item["text"] for item in reversed(history) if item["role"] == "user"), "")
@@ -104,6 +111,7 @@ def get_relevant_knowledge(query: str, history: list = None, allow_confidential:
     candidates, active_doc_count = search_indexed_chunks(keywords, allow_confidential=allow_confidential, limit=4)
 
     active_texts = []
+    matched_docs = []
     total_chars = 0
     for item in candidates:
         if len(active_texts) >= 4:
@@ -115,9 +123,10 @@ def get_relevant_knowledge(query: str, history: list = None, allow_confidential:
         if total_chars + len(formatted) > 7000:
             break
         active_texts.append(formatted)
+        matched_docs.append(f"[{item['category']}] {item['doc_name']}")
         total_chars += len(formatted)
 
-    return "\n\n".join(active_texts), active_doc_count
+    return "\n\n".join(active_texts), active_doc_count, list(dict.fromkeys(matched_docs))
 
 
 def needs_web_search(query: str, has_local_knowledge: bool) -> bool:
@@ -145,6 +154,10 @@ def search_web_tavily(query: str) -> tuple[str, str]:
     if not TAVILY_API_KEY:
         return "", ""
 
+    SYSTEM_STATE["status"] = "searching_web"
+    SYSTEM_STATE["current_task"] = f"กำลังค้นหาเว็บ: {query[:35]}..."
+    add_log("WEB", "TAVILY", f"กำลังค้นหาข้อมูลจากอินเทอร์เน็ต: '{query[:50]}'")
+
     try:
         now = datetime.now()
         enriched_query = f"{query} (ปี {now.year + 543} / {now.year})"
@@ -160,11 +173,12 @@ def search_web_tavily(query: str) -> tuple[str, str]:
             timeout=12
         )
         if res.status_code != 200:
-            print("TAVILY ERROR:", res.status_code, res.text)
+            add_log("ERROR", "TAVILY", f"ค้นหาเว็บไม่สำเร็จ (HTTP {res.status_code})")
             return "", ""
 
         results = res.json().get("results", [])
         if not results:
+            add_log("WEB", "TAVILY", "ไม่พบผลลัพธ์ที่เกี่ยวข้องจากอินเทอร์เน็ต")
             return "", ""
 
         context_lines = []
@@ -177,12 +191,13 @@ def search_web_tavily(query: str) -> tuple[str, str]:
             if url:
                 source_links.append(f"- [{title}]({url})")
 
+        add_log("WEB", "TAVILY", f"ดึงข้อมูลจากเว็บสำเร็จ ({len(results)} แหล่งข้อมูล)")
         web_context = "\n".join(context_lines)
         sources_footer = "\n\n**แหล่งข้อมูลอ้างอิงจากอินเทอร์เน็ต:**\n" + "\n".join(source_links[:3]) if source_links else ""
         return web_context, sources_footer
 
     except Exception as e:
-        print("TAVILY EXCEPTION:", e)
+        add_log("ERROR", "TAVILY", f"เชื่อมต่อ Tavily ล้มเหลว: {e}")
         return "", ""
 
 
@@ -192,7 +207,12 @@ def build_system_prompt(
     allow_confidential: bool = False,
     platform: str = "system"
 ) -> tuple[str, str]:
-    knowledge, active_doc_count = get_relevant_knowledge(query, history, allow_confidential=allow_confidential)
+    knowledge, active_doc_count, matched_docs = get_relevant_knowledge(query, history, allow_confidential=allow_confidential)
+    if matched_docs:
+        add_log("AI", "SQLITE", f"พบเอกสารที่เกี่ยวข้อง {len(matched_docs)} ฉบับ: {', '.join(matched_docs)}")
+    else:
+        add_log("AI", "SQLITE", "ไม่พบเนื้อหาที่ตรงคำถามในคลังความรู้")
+
     datetime_context = get_rich_datetime_context()
     org = get_org_profile()
 
@@ -249,28 +269,37 @@ def ask_ai(
     platform: str = "system",
     user_id: str = "unknown"
 ) -> str:
-    contents = []
-    if history:
-        for item in history:
-            role = "user" if item["role"] == "user" else "model"
-            contents.append(types.Content(role=role, parts=[types.Part.from_text(text=item["text"])]))
-
-    user_parts = [types.Part.from_text(text=message)]
-    if image_bytes and image_mime:
-        user_parts.append(types.Part.from_bytes(data=image_bytes, mime_type=image_mime))
-
-    contents.append(types.Content(role="user", parts=user_parts))
-
-    current_model = "gemini-3.5-flash-lite"
-
-    current_system_prompt, sources_footer = build_system_prompt(
-        message,
-        history=history,
-        allow_confidential=allow_confidential,
-        platform=platform
-    )
+    start_ts = time.monotonic()
+    SYSTEM_STATE["active_requests"] += 1
+    SYSTEM_STATE["status"] = "thinking"
+    SYSTEM_STATE["current_task"] = f"[{platform}] กำลังประมวลผล: {message[:40]}..."
+    add_log("AI", platform.upper(), f"ได้รับคำถามจาก {user_id}: '{message[:60]}'")
 
     try:
+        contents = []
+        if history:
+            for item in history:
+                role = "user" if item["role"] == "user" else "model"
+                contents.append(types.Content(role=role, parts=[types.Part.from_text(text=item["text"])]))
+
+        user_parts = [types.Part.from_text(text=message)]
+        if image_bytes and image_mime:
+            user_parts.append(types.Part.from_bytes(data=image_bytes, mime_type=image_mime))
+
+        contents.append(types.Content(role="user", parts=user_parts))
+
+        current_model = "gemini-3.5-flash-lite"
+
+        current_system_prompt, sources_footer = build_system_prompt(
+            message,
+            history=history,
+            allow_confidential=allow_confidential,
+            platform=platform
+        )
+
+        SYSTEM_STATE["status"] = "thinking"
+        SYSTEM_STATE["current_task"] = f"กำลังส่งข้อมูลให้ {current_model} สรุปคำตอบ..."
+
         response = client.models.generate_content(
             model=current_model,
             contents=contents,
@@ -284,20 +313,30 @@ def ask_ai(
         try:
             text_out = response.text
         except ValueError:
+            add_log("ERROR", "GEMINI", "ถูกบล็อกโดยระบบความปลอดภัยของโมเดล")
             return "ขออภัยครับ ระบบไม่สามารถดำเนินการตามคำขอนี้ได้"
 
         if text_out:
             reply = text_out.strip()
             if not allow_confidential and is_leaking_bulk_ids(reply):
+                add_log("ERROR", "SECURITY", "สกัดกั้นการแสดงรายการเลขประจำตัวจำนวนมาก")
                 return "ขออภัยครับ เพื่อความปลอดภัยของข้อมูลส่วนบุคคล ระบบไม่สามารถแสดงรายการเลขประจำตัวทั้งหมดได้ กรุณาระบุเลขประจำตัวหรือชื่อ-นามสกุลของคุณเพื่อตรวจสอบเฉพาะบุคคลครับ"
 
             if sources_footer:
                 reply += sources_footer
 
+            elapsed = round(time.monotonic() - start_ts, 2)
+            add_log("AI", "GEMINI", f"ตอบคำถามสำเร็จใน {elapsed} วินาที ({len(reply)} ตัวอักษร)")
             return reply
 
-    except Exception as error:
-        print(f"GEMINI ERROR ({current_model}): {error}")
-        raise RuntimeError("ขณะนี้ระบบ AI ไม่สามารถตอบได้ กรุณาลองใหม่อีกครั้ง")
+        raise RuntimeError("ไม่พบข้อความตอบกลับจากโมเดล")
 
-    raise RuntimeError("ขณะนี้ระบบ AI ไม่สามารถตอบได้ กรุณาลองใหม่อีกครั้ง")
+    except Exception as error:
+        elapsed = round(time.monotonic() - start_ts, 2)
+        add_log("ERROR", "GEMINI", f"เกิดข้อผิดพลาดหลังผ่านไป {elapsed} วินาที: {error}")
+        raise RuntimeError("ขณะนี้ระบบ AI ไม่สามารถตอบได้ กรุณาลองใหม่อีกครั้ง")
+    finally:
+        SYSTEM_STATE["active_requests"] = max(0, SYSTEM_STATE["active_requests"] - 1)
+        if SYSTEM_STATE["active_requests"] == 0:
+            SYSTEM_STATE["status"] = "idle"
+            SYSTEM_STATE["current_task"] = "พร้อมรับคำสั่ง"

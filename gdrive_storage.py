@@ -4,6 +4,8 @@ import re
 import json
 import time
 import sqlite3
+from collections import deque
+from datetime import datetime
 from google import genai
 from google.genai import types
 from google.oauth2 import service_account
@@ -21,11 +23,58 @@ FOLDER_ID = os.getenv("GDRIVE_FOLDER_ID")
 
 DB_PATH = "knowledge_index.db"
 _last_sync_time = 0
-SYNC_INTERVAL = 900  # ซิงค์จาก Google Drive ทุก 15 นาที (หรือเมื่อกด Refresh ใน Admin)
+SYNC_INTERVAL = 900
+
+# ระบบเก็บสถานะและ Log การทำงานแบบเรียลไทม์สำหรับหน้า Admin
+SYSTEM_LOGS = deque(maxlen=150)
+SYSTEM_STATE = {
+    "status": "idle",          # idle | syncing | thinking | searching_web | error
+    "current_task": "พร้อมรับคำสั่ง",
+    "active_requests": 0,
+    "last_sync": "ยังไม่เคยซิงค์",
+    "total_docs": 0,
+    "total_chunks": 0,
+    "model": "gemini-3.5-flash-lite"
+}
+
+
+def add_log(level: str, source: str, message: str):
+    """บันทึก Log การทำงานพร้อมเวลาปัจจุบัน (เวลาไทย UTC+7)"""
+    ts = datetime.now().strftime("%H:%M:%S")
+    entry = {
+        "time": ts,
+        "level": level,   # INFO | AI | SYNC | WEB | ERROR
+        "source": source,
+        "message": message
+    }
+    SYSTEM_LOGS.append(entry)
+    print(f"[{ts}] [{level}] ({source}) {message}")
+
+
+def update_db_stats():
+    """อัปเดตจำนวนเอกสารและท่อนข้อความใน SQLite"""
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        c = conn.cursor()
+        c.execute("SELECT COUNT(*) FROM documents WHERE active = 1")
+        SYSTEM_STATE["total_docs"] = c.fetchone()[0]
+        c.execute("SELECT COUNT(*) FROM chunks")
+        SYSTEM_STATE["total_chunks"] = c.fetchone()[0]
+        conn.close()
+    except Exception:
+        pass
+
+
+def get_system_monitor() -> dict:
+    """ส่งข้อมูลสถานะการทำงานและ Log ทั้งหมดให้หน้า Admin"""
+    update_db_stats()
+    return {
+        "state": SYSTEM_STATE,
+        "logs": list(SYSTEM_LOGS)
+    }
 
 
 def get_drive_service():
-    """เชื่อมต่อ Google Drive ผ่านไฟล์หรือ Environment Variable"""
     creds_json_str = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON")
     if creds_json_str:
         info = json.loads(creds_json_str)
@@ -33,13 +82,11 @@ def get_drive_service():
     elif os.path.exists("service_account.json"):
         creds = service_account.Credentials.from_service_account_file("service_account.json", scopes=SCOPES)
     else:
-        raise RuntimeError("ไม่พบข้อมูลยืนยันตัวตน Google Drive (service_account.json หรือ GOOGLE_SERVICE_ACCOUNT_JSON)")
-
+        raise RuntimeError("ไม่พบข้อมูลยืนยันตัวตน Google Drive")
     return build('drive', 'v3', credentials=creds, cache_discovery=False)
 
 
 def init_db():
-    """สร้างฐานข้อมูล SQLite สำหรับเก็บดัชนีข้อความที่หั่นท่อนแล้ว"""
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     c.execute("""
@@ -66,17 +113,20 @@ def init_db():
     """)
     conn.commit()
     conn.close()
+    update_db_stats()
 
 
 init_db()
 
 
 def _ocr_pdf_with_gemini(filename: str, content_bytes: bytes) -> str:
-    """ใช้ Gemini ช่วยอ่านข้อความจากไฟล์ PDF แบบสแกนภาพ (กรณี pypdf อ่านไม่ออก)"""
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key or len(content_bytes) > 10 * 1024 * 1024:
+        add_log("ERROR", "OCR", f"ข้ามไฟล์ '{filename}' (ขนาดเกิน 10MB หรือไม่พบ API Key)")
         return ""
     try:
+        SYSTEM_STATE["current_task"] = f"กำลังใช้ Gemini OCR อ่านไฟล์สแกน: {filename}"
+        add_log("SYNC", "OCR", f"กำลังใช้ Gemini OCR ถอดข้อความจาก: {filename}")
         client = genai.Client(api_key=api_key)
         response = client.models.generate_content(
             model="gemini-3.5-flash-lite",
@@ -87,12 +137,11 @@ def _ocr_pdf_with_gemini(filename: str, content_bytes: bytes) -> str:
         )
         return (response.text or "").strip()
     except Exception as e:
-        print(f"GEMINI PDF OCR ERROR ({filename}):", e)
+        add_log("ERROR", "OCR", f"อ่านไฟล์สแกน '{filename}' ไม่สำเร็จ: {e}")
         return ""
 
 
 def extract_text_bytes(filename: str, content_bytes: bytes) -> str:
-    """แปลงไฟล์เอกสารต่างๆ เป็นข้อความ"""
     fname = filename.lower()
     text = ""
     try:
@@ -105,7 +154,6 @@ def extract_text_bytes(filename: str, content_bytes: bytes) -> str:
                 if t:
                     text += t + "\n"
             if not text.strip():
-                print(f"กำลังใช้ Gemini OCR อ่านไฟล์สแกน: {filename}...")
                 text = _ocr_pdf_with_gemini(filename, content_bytes)
         elif fname.endswith(".docx"):
             doc = docx.Document(io.BytesIO(content_bytes))
@@ -125,12 +173,11 @@ def extract_text_bytes(filename: str, content_bytes: bytes) -> str:
             soup = BeautifulSoup(content_bytes, "html.parser")
             text = soup.get_text(separator="\n")
     except Exception as e:
-        print(f"EXTRACT ERROR ({filename}):", e)
+        add_log("ERROR", "EXTRACT", f"แปลงไฟล์ '{filename}' ผิดพลาด: {e}")
     return re.sub(r'\n{3,}', '\n\n', text).strip()
 
 
 def split_into_chunks(content: str, max_chunk_size: int = 1500) -> list[str]:
-    """หั่นเอกสารออกเป็นท่อนย่อยล่วงหน้า"""
     paragraphs = re.split(r'\n\s*\n', content)
     chunks = []
     current = ""
@@ -153,7 +200,6 @@ def split_into_chunks(content: str, max_chunk_size: int = 1500) -> list[str]:
 
 
 def _list_files_recursive(service, folder_id: str, category_name: str = "ทั่วไป") -> list[dict]:
-    """สแกนไฟล์ทั้งหมดในโฟลเดอร์หลักและโฟลเดอร์ย่อยพร้อมระบุชื่อโฟลเดอร์เป็นหมวดหมู่"""
     found_files = []
     page_token = None
     while True:
@@ -180,7 +226,6 @@ def _list_files_recursive(service, folder_id: str, category_name: str = "ทั�
 
 
 def sync_drive_to_sqlite(force_refresh: bool = False):
-    """ซิงค์ไฟล์จาก Google Drive มาทำดัชนีใน SQLite (โหลดเฉพาะไฟล์ใหม่ ไม่โหลดซ้ำ)"""
     global _last_sync_time
     if not FOLDER_ID:
         return
@@ -188,6 +233,10 @@ def sync_drive_to_sqlite(force_refresh: bool = False):
     now = time.time()
     if not force_refresh and _last_sync_time > 0 and (now - _last_sync_time < SYNC_INTERVAL):
         return
+
+    SYSTEM_STATE["status"] = "syncing"
+    SYSTEM_STATE["current_task"] = "กำลังสแกนไฟล์ใน Google Drive..."
+    add_log("SYNC", "GDRIVE", "เริ่มตรวจสอบและซิงค์ไฟล์จาก Google Drive...")
 
     try:
         service = get_drive_service()
@@ -197,24 +246,26 @@ def sync_drive_to_sqlite(force_refresh: bool = False):
         conn = sqlite3.connect(DB_PATH)
         c = conn.cursor()
 
-        # ลบไฟล์ที่ถูกลบออกจาก Google Drive แล้ว
-        c.execute("SELECT id, drive_file_id FROM documents WHERE drive_file_id IS NOT NULL")
-        for doc_id, d_id in c.fetchall():
+        c.execute("SELECT id, drive_file_id, name FROM documents WHERE drive_file_id IS NOT NULL")
+        for doc_id, d_id, d_name in c.fetchall():
             if d_id not in drive_ids:
                 c.execute("DELETE FROM chunks WHERE doc_id = ?", (doc_id,))
                 c.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+                add_log("SYNC", "GDRIVE", f"ลบเอกสารที่ไม่อยู่ใน Drive แล้ว: {d_name}")
 
-        # ตรวจสอบไฟล์ที่มีอยู่แล้วใน SQLite
         c.execute("SELECT drive_file_id FROM documents WHERE drive_file_id IS NOT NULL")
         existing_ids = {row[0] for row in c.fetchall()}
 
+        new_count = 0
         for f in drive_files:
             if f["id"] in existing_ids:
                 c.execute("UPDATE documents SET category = ? WHERE drive_file_id = ?", (f["category"], f["id"]))
                 c.execute("UPDATE chunks SET category = ? WHERE doc_id = ?", (f["category"], f["id"]))
                 continue
 
-            print(f"กำลังทำดัชนีไฟล์ใหม่: [{f['category']}] {f['name']}...")
+            SYSTEM_STATE["current_task"] = f"กำลังทำดัชนีไฟล์: [{f['category']}] {f['name']}"
+            add_log("SYNC", "INDEX", f"กำลังอ่านไฟล์ใหม่: [{f['category']}] {f['name']}")
+
             if f["mimeType"] == "application/vnd.google-apps.document":
                 req = service.files().export_media(fileId=f["id"], mimeType="text/plain")
             elif f["mimeType"] == "application/vnd.google-apps.spreadsheet":
@@ -232,25 +283,34 @@ def sync_drive_to_sqlite(force_refresh: bool = False):
             extracted = extract_text_bytes(ext_name, fh.getvalue())
             if extracted:
                 created_str = f.get("createdTime", "")[:16].replace("T", " ")
+                chunks = split_into_chunks(extracted)
                 c.execute(
                     "INSERT INTO documents (id, drive_file_id, name, category, type, active, confidential, created_at) VALUES (?, ?, ?, ?, ?, 1, 0, ?)",
                     (f["id"], f["id"], f["name"], f["category"], "gdrive_direct", created_str)
                 )
-                for chunk in split_into_chunks(extracted):
+                for chunk in chunks:
                     c.execute(
                         "INSERT INTO chunks (doc_id, doc_name, category, content) VALUES (?, ?, ?, ?)",
                         (f["id"], f["name"], f["category"], chunk)
                     )
                 conn.commit()
+                new_count += 1
+                add_log("SYNC", "INDEX", f"บันทึกสำเร็จ: {f['name']} ({len(chunks)} ท่อนข้อความ)")
 
         conn.close()
         _last_sync_time = now
+        SYSTEM_STATE["last_sync"] = datetime.now().strftime("%H:%M:%S")
+        update_db_stats()
+        add_log("SYNC", "GDRIVE", f"ซิงค์เสร็จสมบูรณ์ (เพิ่มใหม่ {new_count} ไฟล์ | รวม {SYSTEM_STATE['total_docs']} ไฟล์, {SYSTEM_STATE['total_chunks']} ท่อน)")
     except Exception as e:
-        print("SYNC SQLITE ERROR:", e)
+        add_log("ERROR", "GDRIVE", f"ซิงค์ไฟล์ผิดพลาด: {e}")
+    finally:
+        if SYSTEM_STATE["active_requests"] == 0:
+            SYSTEM_STATE["status"] = "idle"
+            SYSTEM_STATE["current_task"] = "พร้อมรับคำสั่ง"
 
 
 def search_indexed_chunks(keywords: list[str], allow_confidential: bool = False, limit: int = 4) -> tuple[list[dict], int]:
-    """ค้นหาท่อนข้อความที่ตรงกับคำถามจาก SQLite อย่างรวดเร็วโดยไม่บล็อกคำถาม"""
     if _last_sync_time == 0:
         sync_drive_to_sqlite(force_refresh=False)
 
@@ -298,7 +358,6 @@ def search_indexed_chunks(keywords: list[str], allow_confidential: bool = False,
 
 
 def get_all_sources(force_refresh: bool = False) -> list:
-    """ดึงรายการเอกสารทั้งหมดสำหรับหน้า Admin และ Discord"""
     sync_drive_to_sqlite(force_refresh=force_refresh)
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
@@ -319,7 +378,6 @@ def get_all_sources(force_refresh: bool = False) -> list:
 
 
 def save_sources(sources: list):
-    """อัปเดตสถานะ Active / Confidential / เพิ่มโน้ต / ลบข้อมูล"""
     conn = sqlite3.connect(DB_PATH)
     c = conn.cursor()
     existing_db_ids = {row[0] for row in c.execute("SELECT id FROM documents").fetchall()}
@@ -358,10 +416,10 @@ def save_sources(sources: list):
                 )
     conn.commit()
     conn.close()
+    update_db_stats()
 
 
 def upload_file_to_drive(filename: str, content_bytes: bytes, mime_type: str = "application/octet-stream") -> str:
-    """อัปโหลดไฟล์จริงขึ้นไปเก็บใน Google Drive"""
     service = get_drive_service()
     metadata = {"name": filename, "parents": [FOLDER_ID]}
     media = MediaIoBaseUpload(io.BytesIO(content_bytes), mimetype=mime_type, resumable=True)
@@ -370,9 +428,8 @@ def upload_file_to_drive(filename: str, content_bytes: bytes, mime_type: str = "
 
 
 def delete_file_from_drive(drive_file_id: str):
-    """ลบไฟล์ออกจาก Google Drive"""
     try:
         service = get_drive_service()
         service.files().delete(fileId=drive_file_id, supportsAllDrives=True).execute()
     except Exception as e:
-        print("GDRIVE DELETE ERROR:", e)
+        add_log("ERROR", "GDRIVE", f"ลบไฟล์บน Drive ผิดพลาด: {e}")

@@ -3,8 +3,8 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>NotebookLM Admin Workspace</title>
-    <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <title>AI Knowledge Admin & Monitor</title>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
     <style>
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Plus Jakarta Sans', sans-serif; }
         body { height: 100vh; background-color: #f8fafc; color: #1e293b; overflow: hidden; }
@@ -18,23 +18,27 @@
         .login-error { color: #ef4444; font-size: 12px; margin-top: 12px; display: none; }
 
         .app-container { display: flex; height: 100vh; width: 100vw; }
-        .sidebar { width: 380px; background: #fff; border-right: 1px solid #e2e8f0; display: flex; flex-direction: column; padding: 20px; gap: 16px; }
+        .sidebar { width: 370px; background: #fff; border-right: 1px solid #e2e8f0; display: flex; flex-direction: column; padding: 18px; gap: 12px; }
         .sidebar-header { display: flex; align-items: center; justify-content: space-between; }
         .sidebar-title { font-size: 18px; font-weight: 700; }
         .btn-logout { border: none; background: #fee2e2; color: #991b1b; padding: 4px 8px; border-radius: 6px; font-size: 11px; font-weight: 600; cursor: pointer; }
 
-        .action-buttons { display: flex; gap: 10px; }
-        .btn-action { flex: 1; padding: 10px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; font-size: 13px; font-weight: 600; color: #334155; cursor: pointer; }
+        .stats-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; background: #f8fafc; padding: 10px; border-radius: 10px; border: 1px solid #e2e8f0; }
+        .stat-box { background: #fff; padding: 8px 10px; border-radius: 8px; border: 1px solid #f1f5f9; }
+        .stat-label { font-size: 10.5px; color: #64748b; font-weight: 600; }
+        .stat-val { font-size: 15px; font-weight: 700; color: #0f172a; margin-top: 2px; }
+
+        .action-buttons { display: flex; gap: 8px; }
+        .btn-action { flex: 1; padding: 9px; background: #f8fafc; border: 1px dashed #cbd5e1; border-radius: 8px; font-size: 12.5px; font-weight: 600; color: #334155; cursor: pointer; }
         .btn-action:hover { background: #edf2f7; }
 
-        .sources-container { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; margin-top: 8px; }
-        .source-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px; display: flex; flex-direction: column; gap: 6px; transition: all 0.2s; }
+        .sources-container { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; }
+        .source-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 4px; transition: all 0.2s; }
         .source-card.disabled { opacity: 0.5; background: #f1f5f9; }
-        .source-header { display: flex; justify-content: space-between; align-items: center; }
-        .source-name { font-size: 13px; font-weight: 600; color: #0f172a; word-break: break-all; display: flex; align-items: center; gap: 6px; }
+        .source-name { font-size: 12.5px; font-weight: 600; color: #0f172a; word-break: break-all; }
         .source-meta { font-size: 11px; color: #94a3b8; }
         .source-actions { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
-        .btn-icon { border: none; background: none; cursor: pointer; font-size: 14px; padding: 2px 6px; border-radius: 4px; }
+        .btn-icon { border: none; background: none; cursor: pointer; font-size: 12px; padding: 2px 6px; border-radius: 4px; }
         .btn-icon:hover { background: #e2e8f0; }
         .btn-delete:hover { background: #fee2e2; color: #ef4444; }
 
@@ -43,21 +47,48 @@
         textarea { height: 70px; resize: none; }
         .btn-submit { background: #2563eb; color: white; border: none; padding: 8px; border-radius: 6px; font-size: 12px; font-weight: 600; cursor: pointer; }
 
-        .main-workspace { flex: 1; display: flex; flex-direction: column; background: #fff; }
-        .workspace-header { padding: 16px 24px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; }
+        .main-workspace { flex: 1; display: flex; flex-direction: column; background: #fff; overflow: hidden; }
+        .workspace-header { padding: 12px 24px; border-bottom: 1px solid #e2e8f0; display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+        .tab-buttons { display: flex; gap: 8px; }
+        .tab-btn { padding: 6px 14px; border-radius: 8px; border: 1px solid #e2e8f0; background: #f8fafc; font-size: 13px; font-weight: 600; color: #475569; cursor: pointer; }
+        .tab-btn.active { background: #2563eb; color: white; border-color: #2563eb; }
+
+        .live-status-pill { display: flex; align-items: center; gap: 8px; font-size: 12px; font-weight: 600; padding: 6px 12px; border-radius: 20px; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; max-width: 450px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+        .live-status-pill.busy { background: #eff6ff; color: #1e40af; border-color: #bfdbfe; }
+        .live-status-pill.error { background: #fef2f2; color: #991b1b; border-color: #fecaca; }
+        .pulse-dot { width: 8px; height: 8px; border-radius: 50%; background: #10b981; flex-shrink: 0; }
+        .busy .pulse-dot { background: #2563eb; animation: pulse 1s infinite; }
+        @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: 0.4; transform: scale(1.3); } }
+
+        /* Chat Tab */
+        .tab-panel { flex: 1; display: none; flex-direction: column; overflow: hidden; }
+        .tab-panel.active { display: flex; }
         .chat-container { flex: 1; padding: 24px; overflow-y: auto; display: flex; flex-direction: column; gap: 16px; }
         .chat-welcome { text-align: center; margin: auto; max-width: 480px; }
-        .chat-welcome h1 { font-size: 24px; margin-bottom: 8px; }
-        .chat-welcome p { font-size: 14px; color: #64748b; }
-        .message-bubble { max-width: 80%; padding: 12px 16px; border-radius: 12px; font-size: 14px; line-height: 1.5; }
+        .chat-welcome h1 { font-size: 22px; margin-bottom: 8px; }
+        .chat-welcome p { font-size: 13.5px; color: #64748b; }
+        .message-bubble { max-width: 80%; padding: 12px 16px; border-radius: 12px; font-size: 14px; line-height: 1.6; white-space: pre-wrap; }
         .message-user { align-self: flex-end; background: #2563eb; color: white; border-bottom-right-radius: 2px; }
         .message-ai { align-self: flex-start; background: #f1f5f9; color: #0f172a; border-bottom-left-radius: 2px; border: 1px solid #e2e8f0; }
 
-        .chat-input-area { padding: 16px 24px; border-top: 1px solid #e2e8f0; }
+        .chat-input-area { padding: 14px 24px; border-top: 1px solid #e2e8f0; }
         .input-wrapper { display: flex; align-items: center; background: #f8fafc; border: 1px solid #cbd5e1; border-radius: 24px; padding: 4px 16px; }
         .input-wrapper input { flex: 1; border: none; background: transparent; padding: 10px; font-size: 14px; outline: none; }
         .btn-send { background: #2563eb; color: white; border: none; width: 32px; height: 32px; border-radius: 50%; cursor: pointer; }
-        .status-msg { font-size: 11px; margin-top: 4px; font-weight: 500; }
+        .status-msg { font-size: 11px; font-weight: 500; }
+
+        /* Logs Console Tab */
+        .logs-toolbar { padding: 10px 20px; background: #1e293b; color: #e2e8f0; display: flex; justify-content: space-between; align-items: center; font-size: 12px; }
+        .logs-terminal { flex: 1; background: #0f172a; color: #f8fafc; padding: 16px 20px; overflow-y: auto; font-family: 'JetBrains Mono', monospace; font-size: 12.5px; line-height: 1.65; }
+        .log-line { margin-bottom: 4px; border-bottom: 1px solid rgba(255,255,255,0.04); padding-bottom: 3px; word-break: break-word; }
+        .log-time { color: #64748b; margin-right: 6px; }
+        .badge-AI { color: #38bdf8; font-weight: 600; }
+        .badge-SYNC { color: #4ade80; font-weight: 600; }
+        .badge-WEB { color: #c084fc; font-weight: 600; }
+        .badge-INFO { color: #94a3b8; font-weight: 600; }
+        .badge-ERROR { color: #f87171; font-weight: 600; }
+        .btn-term { background: #334155; color: #f8fafc; border: 1px solid #475569; padding: 4px 10px; border-radius: 6px; font-size: 11.5px; cursor: pointer; }
+        .btn-term:hover { background: #475569; }
     </style>
 </head>
 <body>
@@ -65,7 +96,7 @@
     <div id="loginOverlay" class="login-overlay">
         <div class="login-card">
             <h2>✦ Admin Access</h2>
-            <p>กรุณากรอก Admin Key เพื่อปลดล็อกเข้าสู่หน้าจัดการความรู้</p>
+            <p>กรุณากรอก Admin Key เพื่อเข้าสู่หน้าจัดการความรู้และดู Log ระบบ</p>
             <input type="password" id="loginKey" class="login-input" placeholder="Admin Secret Key" onkeypress="if(event.key==='Enter') verifyLogin()">
             <button class="btn-login" onclick="verifyLogin()">เข้าสู่ระบบ</button>
             <div id="loginError" class="login-error">Admin Key ไม่ถูกต้อง</div>
@@ -75,10 +106,29 @@
     <div class="app-container">
         <div class="sidebar">
             <div class="sidebar-header">
-                <div class="sidebar-title">✦ Sources</div>
+                <div class="sidebar-title">✦ Knowledge Base</div>
                 <div style="display: flex; gap: 8px; align-items: center;">
-                    <button onclick="loadSources()" style="border:none; background:none; cursor:pointer; color:#64748b; font-size:12px;">🔄 Refresh</button>
+                    <button onclick="loadSources()" style="border:none; background:none; cursor:pointer; color:#2563eb; font-size:12px; font-weight:600;">🔄 Sync Drive</button>
                     <button class="btn-logout" onclick="logout()">Exit</button>
+                </div>
+            </div>
+
+            <div class="stats-grid">
+                <div class="stat-box">
+                    <div class="stat-label">เอกสารที่เปิดใช้งาน</div>
+                    <div class="stat-val" id="statDocs">- ไฟล์</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-label">ดัชนีใน SQLite</div>
+                    <div class="stat-val" id="statChunks">- ท่อน</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-label">โมเดล AI</div>
+                    <div class="stat-val" style="font-size:12px; color:#2563eb;" id="statModel">gemini-3.5-flash-lite</div>
+                </div>
+                <div class="stat-box">
+                    <div class="stat-label">ซิงค์ล่าสุด</div>
+                    <div class="stat-val" style="font-size:12px;" id="statSync">-</div>
                 </div>
             </div>
 
@@ -97,36 +147,58 @@
 
             <div id="uploadStatus" class="status-msg" style="display: none; padding: 8px; background: #eff6ff; border-radius: 6px; color: #1d4ed8;"></div>
 
-            <div style="font-size: 12px; font-weight: 700; color: #64748b; text-transform: uppercase; margin-top: 8px;">Saved Sources</div>
-            
+            <div style="font-size: 11px; font-weight: 700; color: #64748b; text-transform: uppercase;">Indexed Documents</div>
             <div id="sourcesList" class="sources-container">กำลังดึงข้อมูล...</div>
         </div>
 
         <div class="main-workspace">
             <div class="workspace-header">
-                <div style="font-weight: 600; font-size: 15px;">Notebook Workspace</div>
-                <span style="font-size: 12px; color: #10b981; background: #ecfdf5; padding: 4px 8px; border-radius: 12px; font-weight:600;">● Active</span>
-            </div>
+                <div class="tab-buttons">
+                    <button class="tab-btn active" id="btnTabChat" onclick="switchTab('chat')">💬 ทดสอบแชต AI</button>
+                    <button class="tab-btn" id="btnTabLogs" onclick="switchTab('logs')">📟 System Logs (เรียลไทม์)</button>
+                </div>
 
-            <div id="chatContainer" class="chat-container">
-                <div class="chat-welcome">
-                    <h1>Let's test your notebook...</h1>
-                    <p>อัปโหลดไฟล์หรือเพิ่มโน้ตทางฝั่งซ้าย เพื่อทดสอบ AI ได้ทันที</p>
+                <div id="liveStatusPill" class="live-status-pill" title="สถานะการทำงานปัจจุบันของ AI">
+                    <span class="pulse-dot"></span>
+                    <span id="liveStatusText">พร้อมรับคำสั่ง</span>
                 </div>
             </div>
 
-            <div class="chat-input-area">
-                <div class="input-wrapper">
-                    <input type="text" id="chatInput" placeholder="Ask a question about your sources..." onkeypress="if(event.key==='Enter') sendMessage()">
-                    <button class="btn-send" onclick="sendMessage()">➔</button>
+            <!-- แท็บ 1: ทดสอบแชต -->
+            <div id="tabChat" class="tab-panel active">
+                <div id="chatContainer" class="chat-container">
+                    <div class="chat-welcome">
+                        <h1>Admin Test Workspace</h1>
+                        <p>ทดสอบถามคำถามเกี่ยวกับกฎหมายหรือค้นหาเว็บ และสลับไปดูการทำงานเบื้องหลังได้ที่แท็บ <b>System Logs</b></p>
+                    </div>
                 </div>
+
+                <div class="chat-input-area">
+                    <div class="input-wrapper">
+                        <input type="text" id="chatInput" placeholder="พิมพ์คำถามทดสอบที่นี่..." onkeypress="if(event.key==='Enter') sendMessage()">
+                        <button class="btn-send" onclick="sendMessage()">➔</button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- แท็บ 2: ดู Log แบบเรียลไทม์ -->
+            <div id="tabLogs" class="tab-panel">
+                <div class="logs-toolbar">
+                    <span>📡 Live Backend Logs (อัปเดตอัตโนมัติทุก 2 วินาที)</span>
+                    <div style="display: flex; gap: 8px;">
+                        <button class="btn-term" onclick="toggleAutoScroll()" id="btnAutoScroll">Auto-Scroll: ON</button>
+                        <button class="btn-term" onclick="clearLogs()">🗑️ ล้าง Log</button>
+                    </div>
+                </div>
+                <div id="logsTerminal" class="logs-terminal">กำลังโหลดข้อมูล Log...</div>
             </div>
         </div>
     </div>
 
     <script>
-        // เปลี่ยน URL ด้านล่างนี้เป็นลิงก์ Backend Server ของคุณ (เช่น Render / Railway / Koyeb)
         const API_BASE_URL = "https://gemini-ai-bot-eg.onrender.com";
+        let monitorTimer = null;
+        let autoScroll = true;
 
         window.onload = function() {
             const savedKey = sessionStorage.getItem("ADMIN_KEY");
@@ -140,12 +212,13 @@
 
         async function checkKeyAndUnlock(key) {
             try {
-                const res = await fetch(`${API_BASE_URL}/api/admin/sources?admin_key=${encodeURIComponent(key)}`);
+                const res = await fetch(`${API_BASE_URL}/api/admin/monitor?admin_key=${encodeURIComponent(key)}`);
                 if (res.ok) {
                     sessionStorage.setItem("ADMIN_KEY", key);
                     document.getElementById("loginOverlay").style.display = "none";
                     document.getElementById("loginError").style.display = "none";
                     loadSources();
+                    startMonitorPolling();
                 } else {
                     document.getElementById("loginError").style.display = "block";
                     sessionStorage.removeItem("ADMIN_KEY");
@@ -155,8 +228,84 @@
 
         function logout() {
             sessionStorage.removeItem("ADMIN_KEY");
+            if (monitorTimer) clearInterval(monitorTimer);
             document.getElementById("loginKey").value = "";
             document.getElementById("loginOverlay").style.display = "flex";
+        }
+
+        function switchTab(tabName) {
+            document.getElementById("tabChat").classList.toggle("active", tabName === "chat");
+            document.getElementById("tabLogs").classList.toggle("active", tabName === "logs");
+            document.getElementById("btnTabChat").classList.toggle("active", tabName === "chat");
+            document.getElementById("btnTabLogs").classList.toggle("active", tabName === "logs");
+            if (tabName === "logs") fetchMonitorData();
+        }
+
+        function toggleAutoScroll() {
+            autoScroll = !autoScroll;
+            document.getElementById("btnAutoScroll").textContent = `Auto-Scroll: ${autoScroll ? 'ON' : 'OFF'}`;
+        }
+
+        function startMonitorPolling() {
+            fetchMonitorData();
+            if (monitorTimer) clearInterval(monitorTimer);
+            monitorTimer = setInterval(fetchMonitorData, 2000);
+        }
+
+        async function fetchMonitorData() {
+            const key = sessionStorage.getItem("ADMIN_KEY");
+            if (!key) return;
+
+            try {
+                const res = await fetch(`${API_BASE_URL}/api/admin/monitor?admin_key=${encodeURIComponent(key)}`);
+                if (!res.ok) return;
+                const data = await res.json();
+
+                // อัปเดตสถิติและสถานะแบบเรียลไทม์
+                const st = data.state;
+                document.getElementById("statDocs").textContent = `${st.total_docs} ไฟล์`;
+                document.getElementById("statChunks").textContent = `${st.total_chunks} ท่อน`;
+                document.getElementById("statSync").textContent = st.last_sync;
+                document.getElementById("statModel").textContent = st.model;
+
+                const pill = document.getElementById("liveStatusPill");
+                const pillText = document.getElementById("liveStatusText");
+                pillText.textContent = st.current_task;
+                pill.className = "live-status-pill" + (st.status !== "idle" ? " busy" : "");
+
+                // แสดงผล Log ในหน้าต่าง Terminal
+                const terminal = document.getElementById("logsTerminal");
+                if (data.logs && data.logs.length > 0) {
+                    terminal.innerHTML = data.logs.map(log => `
+                        <div class="log-line">
+                            <span class="log-time">[${log.time}]</span>
+                            <span class="badge-${log.level}">[${log.level}]</span>
+                            <span style="color:#94a3b8;">(${log.source})</span>
+                            <span>${escapeHtml(log.message)}</span>
+                        </div>
+                    `).join('');
+                    if (autoScroll) terminal.scrollTop = terminal.scrollHeight;
+                } else {
+                    terminal.innerHTML = `<div style="color:#64748b;">ยังไม่มีบันทึก Log...</div>`;
+                }
+            } catch (e) {
+                const pill = document.getElementById("liveStatusPill");
+                pill.className = "live-status-pill error";
+                document.getElementById("liveStatusText").textContent = "ขาดการเชื่อมต่อกับเซิร์ฟเวอร์";
+            }
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement("div");
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        async function clearLogs() {
+            const key = sessionStorage.getItem("ADMIN_KEY");
+            if (!key) return;
+            await fetch(`${API_BASE_URL}/api/admin/logs/clear?admin_key=${encodeURIComponent(key)}`, { method: "POST" });
+            fetchMonitorData();
         }
 
         function toggleForm(id) {
@@ -167,11 +316,15 @@
         async function loadSources() {
             const key = sessionStorage.getItem("ADMIN_KEY");
             if (!key) return;
+            document.getElementById("sourcesList").innerHTML = `<div style="font-size:12px; color:#2563eb; text-align:center; padding:16px;">⏳ กำลังซิงค์ข้อมูลจาก Google Drive...</div>`;
 
             try {
                 const res = await fetch(`${API_BASE_URL}/api/admin/sources?admin_key=${encodeURIComponent(key)}`);
                 const data = await res.json();
-                if (res.ok) renderSources(data.sources);
+                if (res.ok) {
+                    renderSources(data.sources);
+                    fetchMonitorData();
+                }
             } catch (err) { console.error(err); }
         }
 
@@ -184,17 +337,15 @@
 
             container.innerHTML = sources.map(src => `
                 <div class="source-card ${src.active ? '' : 'disabled'}">
-                    <div class="source-header">
-                        <div class="source-name">
-                            ${src.type === 'file' || src.type === 'gdrive_direct' ? '📄' : '📝'} ${src.name}
-                        </div>
+                    <div class="source-name">
+                        ${src.type === 'file' || src.type === 'gdrive_direct' ? '📄' : '📝'} ${src.name}
                     </div>
                     <div class="source-meta">เพิ่มเมื่อ: ${src.created_at || 'ไม่ระบุ'}</div>
                     <div class="source-actions">
-                        <button class="btn-icon" onclick="toggleSource('${src.id}')" title="เปิด/ปิดการใช้งาน">
+                        <button class="btn-icon" onclick="toggleSource('${src.id}')">
                             ${src.active ? '👁️ ใช้งานอยู่' : '🙈 ปิดใช้งาน'}
                         </button>
-                        <button class="btn-icon btn-delete" onclick="deleteSource('${src.id}', '${src.name}')" title="ลบไฟล์">
+                        <button class="btn-icon btn-delete" onclick="deleteSource('${src.id}', '${src.name}')">
                             🗑️ ลบ
                         </button>
                     </div>
@@ -209,7 +360,7 @@
             const file = inputElement.files[0];
             const statusDiv = document.getElementById("uploadStatus");
             statusDiv.style.display = "block";
-            statusDiv.textContent = `⏳ กำลังอัปโหลด "${file.name}" ขึ้น Google Drive...`;
+            statusDiv.textContent = `⏳ กำลังอัปโหลด "${file.name}"...`;
 
             const formData = new FormData();
             formData.append("admin_key", key);
@@ -257,7 +408,7 @@
         }
 
         async function deleteSource(id, name) {
-            if (!confirm(`คุณต้องการลบ "${name}" ออกจาก Google Drive ใช่หรือไม่?`)) return;
+            if (!confirm(`คุณต้องการลบ "${name}" ออกจากระบบใช่หรือไม่?`)) return;
             const key = sessionStorage.getItem("ADMIN_KEY");
             try {
                 await fetch(`${API_BASE_URL}/api/admin/sources/${id}?admin_key=${encodeURIComponent(key)}`, { method: "DELETE" });
@@ -274,16 +425,17 @@
             const welcome = document.querySelector(".chat-welcome");
             if (welcome) welcome.remove();
 
-            chatContainer.innerHTML += `<div class="message-bubble message-user">${text}</div>`;
+            chatContainer.innerHTML += `<div class="message-bubble message-user">${escapeHtml(text)}</div>`;
             input.value = "";
             chatContainer.scrollTop = chatContainer.scrollHeight;
 
             const aiBubble = document.createElement("div");
             aiBubble.className = "message-bubble message-ai";
-            aiBubble.textContent = "กำลังคิดคำตอบ...";
+            aiBubble.textContent = "กำลังประมวลผล... (สามารถกดดูขั้นตอนการทำงานได้ที่แท็บ System Logs)";
             chatContainer.appendChild(aiBubble);
             chatContainer.scrollTop = chatContainer.scrollHeight;
 
+            fetchMonitorData();
             try {
                 const res = await fetch(`${API_BASE_URL}/api/chat`, {
                     method: "POST",
@@ -291,8 +443,9 @@
                     body: JSON.stringify({ message: text })
                 });
                 const data = await res.json();
-                aiBubble.textContent = res.ok ? data.answer : "เกิดข้อผิดพลาดในการดึงคำตอบ";
+                aiBubble.textContent = res.ok ? data.answer : (data.detail || "เกิดข้อผิดพลาดในการดึงคำตอบ");
             } catch (err) { aiBubble.textContent = "ไม่สามารถติดต่อ AI ได้"; }
+            fetchMonitorData();
             chatContainer.scrollTop = chatContainer.scrollHeight;
         }
     </script>
